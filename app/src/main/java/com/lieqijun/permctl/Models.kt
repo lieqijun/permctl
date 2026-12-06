@@ -28,6 +28,32 @@ class ListItem(
     val payload: Any? = null
 )
 
+/**
+ * 一条权限的当前状态。
+ *
+ * `dumpsys package` 里除了 `granted=true/false`，后面还跟着一串 flags，
+ * 那里才藏着「用户到底有没有做过决定」：
+ *
+ *  - granted=true                          → 已允许
+ *  - granted=true + ONE_TIME               → 仅本次允许（进程退出就自动收回）
+ *  - granted=false + USER_SET / USER_FIXED → 用户明确拒绝过，下次请求不再弹窗
+ *  - granted=false + 没有上述 flag          → 还没问过，下次使用时会弹窗询问
+ *
+ * 后两种在系统里的表现完全不同，混成一个「已拒绝」会让人误以为应用再也不会问了。
+ */
+class PermState(val granted: Boolean, val flags: String) {
+
+    /** 仅本次允许 */
+    val oneTime: Boolean
+        get() = flags.contains("ONE_TIME")
+
+    /** 用户是否明确表过态（允许过或拒绝过），而不是「从没问过」 */
+    val decided: Boolean
+        get() = flags.contains("USER_SET") ||
+            flags.contains("USER_FIXED") ||
+            flags.contains("USER_POLICY")
+}
+
 const val KIND_PERM = 1
 const val KIND_OP = 2
 

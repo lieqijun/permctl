@@ -281,11 +281,18 @@ object Catalog {
 
     fun opGroup(op: String): String = opMap[op]?.group ?: "其他"
 
-    /** 权限状态 → 中文 */
-    fun permStateText(granted: Boolean?): String = when (granted) {
-        true -> "已允许"
-        false -> "已拒绝"
-        null -> "未设置"
+    /**
+     * 权限状态 → 中文。
+     *
+     * 注意「已拒绝」和「每次询问」是两回事：前者用户明确关掉了，应用再请求也不弹窗；
+     * 后者用户还没做过选择，应用下次用到时会弹窗问一次。
+     */
+    fun permStateText(s: PermState?): String = when {
+        s == null -> "未设置"
+        s.granted && s.oneTime -> "仅本次"
+        s.granted -> "已允许"
+        s.decided -> "已拒绝"
+        else -> "每次询问"
     }
 
     /** appop 模式 → 中文 */

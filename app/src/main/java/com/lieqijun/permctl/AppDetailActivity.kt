@@ -83,7 +83,7 @@ class AppDetailActivity : Activity() {
         system: Boolean,
         uid: Int,
         declared: List<String>,
-        perms: Map<String, Boolean>,
+        perms: Map<String, PermState>,
         ops: Map<String, String>
     ) {
         b.tvName.text = label
@@ -108,16 +108,17 @@ class AppDetailActivity : Activity() {
             note(b.llPerms, "这个应用没有申请目录里收录的权限")
         }
         for (name in permList) {
-            val granted = perms[name]
+            val st = perms[name]
             val can = PkgRepo.changeable(this, name)
             addRow(
                 container = b.llPerms,
                 title = Catalog.permLabel(name),
                 sub = name.removePrefix("android.permission.") +
                     if (can) "" else " · 只能去系统设置里改",
-                state = Catalog.permStateText(granted),
-                color = when (granted) {
-                    true -> getColor(R.color.warn)
+                state = Catalog.permStateText(st),
+                color = when {
+                    st?.granted == true -> getColor(R.color.warn)
+                    st?.decided == false -> getColor(R.color.accent)
                     else -> getColor(R.color.neutral)
                 }
             ) {
@@ -238,7 +239,9 @@ class AppDetailActivity : Activity() {
                     var n = 0
                     for (p in declared) {
                         // 只有运行时权限撤得动，别的 pm 会直接拒绝
-                        if (Catalog.isKnownPerm(p) && perms[p] == true && PkgRepo.changeable(this, p)) {
+                        if (Catalog.isKnownPerm(p) && perms[p]?.granted == true &&
+                            PkgRepo.changeable(this, p)
+                        ) {
                             if (Shell.setPerm(target, p, false)) n++
                             PkgRepo.patchPerm(target, p, false)
                             Catalog.permToOp[p]?.let { PkgRepo.invalidateOp(it) }

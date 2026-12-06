@@ -48,7 +48,7 @@ class PermDetailActivity : Activity() {
         val pkg: String,
         val label: String,
         val icon: Drawable?,
-        val granted: Boolean?,
+        val state: PermState?,
         val mode: String,
         val system: Boolean
     )
@@ -126,7 +126,7 @@ class PermDetailActivity : Activity() {
             val showSys = Store.showSys(this)
 
             val out = ArrayList<Row>()
-            for ((pkg, granted) in PkgRepo.declaredHolders(declared, snap, perm)) {
+            for ((pkg, state) in PkgRepo.declaredHolders(declared, snap, perm)) {
                 val isSys = sys.contains(pkg)
                 if (isSys && !showSys) continue
                 out.add(
@@ -134,7 +134,7 @@ class PermDetailActivity : Activity() {
                         pkg = pkg,
                         label = PkgRepo.label(this, pkg),
                         icon = PkgRepo.icon(this, pkg),
-                        granted = granted,
+                        state = state,
                         mode = modes[pkg] ?: "",
                         system = isSys
                     )
@@ -150,12 +150,14 @@ class PermDetailActivity : Activity() {
         selected.retainAll(list.map { it.pkg }.toSet())
         if (selected.isEmpty()) selectMode = false
 
-        val grantedN = list.count { it.granted == true }
+        val grantedN = list.count { it.state?.granted == true }
+        val askN = list.count { it.state != null && !it.state.granted && !it.state.decided }
         val sb = StringBuilder()
         sb.append(Catalog.permLabel(perm)).append('\n')
         sb.append(perm.removePrefix("android.permission."))
         sb.append(" · ").append(list.size).append(" 个应用申请")
         if (grantedN > 0) sb.append("，").append(grantedN).append(" 个已允许")
+        if (askN > 0) sb.append("，").append(askN).append(" 个待询问")
 
         val hints = ArrayList<String>()
         if (op.isNotEmpty()) hints.add("点一行可设忽略 / 仅前台 / 拒绝")
@@ -175,11 +177,6 @@ class PermDetailActivity : Activity() {
             )
         } else {
             for (r in list) {
-                val state = when (r.granted) {
-                    true -> "已允许"
-                    false -> "已拒绝"
-                    null -> "未设置"
-                }
                 val sub = StringBuilder(r.pkg)
                 if (r.system) sub.append(" · 系统应用")
                 if (r.mode.isNotEmpty()) sub.append(" · AppOps ").append(Catalog.opStateText(r.mode))
@@ -188,8 +185,12 @@ class PermDetailActivity : Activity() {
                     ListItem(
                         title = r.label,
                         sub = sub.toString(),
-                        badge = state,
-                        badgeColor = if (r.granted == true) getColor(R.color.warn) else getColor(R.color.neutral),
+                        badge = Catalog.permStateText(r.state),
+                        badgeColor = when {
+                            r.state?.granted == true -> getColor(R.color.warn)
+                            r.state != null && !r.state.decided -> getColor(R.color.accent)
+                            else -> getColor(R.color.neutral)
+                        },
                         icon = r.icon,
                         // 选中就整行加深，不加勾选框
                         highlight = selected.contains(r.pkg),
@@ -340,7 +341,7 @@ class PermDetailActivity : Activity() {
     }
 
     private fun confirmRevokeAll() {
-        val targets = rows.filter { it.granted == true }.map { it.pkg }
+        val targets = rows.filter { it.state?.granted == true }.map { it.pkg }
         if (targets.isEmpty()) {
             toast("没有已允许的应用")
             return

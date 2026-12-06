@@ -37,13 +37,13 @@ object Policy {
         rules: List<Rule>,
         dryRun: Boolean,
         declaredOverride: Set<String>? = null,
-        permStateOverride: Map<String, Boolean>? = null
+        permStateOverride: Map<String, PermState>? = null
     ): List<Change> {
         val out = ArrayList<Change>()
         if (rules.isEmpty() || !SAFE.matches(pkg)) return out
 
         val declared = declaredOverride ?: PkgRepo.requested(ctx, pkg).toSet()
-        var permState: MutableMap<String, Boolean>? = permStateOverride?.let { HashMap(it) }
+        var permState: MutableMap<String, PermState>? = permStateOverride?.let { HashMap(it) }
         var opState: MutableMap<String, String>? = null
 
         for (r in rules) {
@@ -60,7 +60,7 @@ object Policy {
                 }
                 val cur = ps[r.key]
                 // 已经是拒绝状态，不用动（避免无意义的 pm revoke 把进程杀一遍）
-                if (cur == false) continue
+                if (cur?.granted == false) continue
 
                 val applied = if (dryRun) false else Shell.setPerm(pkg, r.key, false)
                 out.add(

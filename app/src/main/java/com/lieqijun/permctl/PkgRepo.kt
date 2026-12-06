@@ -30,10 +30,20 @@ object PkgRepo {
     /** 包名 / 权限名 / op 名都只含这些字符，含别的直接不执行，避免拼出奇怪命令 */
     private fun ok(s: String) = s.isNotEmpty() && SAFE.matches(s)
 
+    /**
+     * `dumpsys package` 里的权限行，三种形态都要吃得下：
+     *   android.permission.CAMERA: granted=true
+     *   android.permission.CAMERA: granted=true, flags=[ USER_SET|USER_SENSITIVE_WHEN_GRANTED]
+     *   android.permission.CAMERA: granted=false, flags=[]
+     * flags 那一段是可选的，install permissions 段就没有。
+     */
     private val PERM_RE = Regex(
-        """^\s+(android\.permission\.[A-Z0-9_]+): granted=(true|false)""",
+        """^\s+(android\.permission\.[A-Z0-9_]+): granted=(true|false)(?:,\s*flags=\[([^\]]*)\])?""",
         RegexOption.MULTILINE
     )
+
+    private fun toState(granted: String, flags: String?): PermState =
+        PermState(granted == "true", flags ?: "")
 
     private val PKG_RE = Regex("""^\s*Package \[([^\]]+)\]""")
 
@@ -48,7 +58,7 @@ object PkgRepo {
     // ---------------- 缓存 ----------------
 
     @Volatile
-    private var snapCache: MutableMap<String, MutableMap<String, Boolean>>? = null
+    private var snapCache: MutableMap<String, MutableMap<String, PermState>>? = null
 
     @Volatile
     private var snapAt = 0L
@@ -83,9 +93,10 @@ object PkgRepo {
      * 改了一项权限后就地修正缓存。
      *
      * `pm grant/revoke` 的结果是确定的，没必要为了刷新一行而把几 MB 的 dumpsys 重跑一遍。
+     * 补上 USER_SET：命令改权限等于用户明确表了态，之后不该再算「每次询问」。
      */
     fun patchPerm(pkg: String, perm: String, granted: Boolean) {
-        snapCache?.get(pkg)?.put(perm, granted)
+        snapCache?.get(pkg)?.put(perm, PermState(granted, "USER_SET"))
     }
 
     /** 改了某个 op 之后让它那条反查缓存失效 */
@@ -243,12 +254,12 @@ object PkgRepo {
      * 解析 `dumpsys package <pkg>` 里的 `xxx: granted=true/false` 行。
      * 同一个权限可能在 install / runtime 两段各出现一次，值一致，后者覆盖前者无影响。
      */
-    fun permStates(pkg: String): MutableMap<String, Boolean> {
-        val out = HashMap<String, Boolean>()
+    fun permStates(pkg: String): MutableMap<String, PermState> {
+        val out = HashMap<String, PermState>()
         if (!ok(pkg)) return out
         val text = RootShell.run("dumpsys package $pkg").text()
         for (m in PERM_RE.findAll(text)) {
-            out[m.groupValues[1]] = m.groupValues[2] == "true"
+            out[m.groupValues[1]] = toState(m.groupValues[2], m.groupValues[3])
         }
         return out
     }
@@ -310,11 +321,11 @@ object PkgRepo {
      * 解析也就百来毫秒 —— 比逐包调用快两个数量级。
      * 输出过短说明命令失败（没 root / 被拦），返回空表让界面显示「未知」而不是瞎显示。
      */
-    fun snapshotAll(force: Boolean = false): MutableMap<String, MutableMap<String, Boolean>> {
+    fun snapshotAll(force: Boolean = false): MutableMap<String, MutableMap<String, PermState>> {
         val cached = snapCache
         if (!force && cached != null && System.currentTimeMillis() - snapAt < TTL) return cached
 
-        val out = HashMap<String, MutableMap<String, Boolean>>()
+        val out = HashMap<String, MutableMap<String, PermState>>()
         val text = RootShell.run("dumpsys package").text()
         if (text.length < 2000) return cached ?: out
 
@@ -324,12 +335,12 @@ object PkgRepo {
             if (pm != null) {
                 cur = pm.groupValues[1]
                 // 内层用并发容器：改一项权限时是就地 patch，而另一个线程可能正在遍历
-                out[cur] = ConcurrentHashMap<String, Boolean>()
+                out[cur] = ConcurrentHashMap<String, PermState>()
                 continue
             }
             val m = PERM_RE.find(line)
             if (m != null && cur != null) {
-                out[cur]?.put(m.groupValues[1], m.groupValues[2] == "true")
+                out[cur]?.put(m.groupValues[1], toState(m.groupValues[2], m.groupValues[3]))
             }
         }
         if (out.isNotEmpty()) {
@@ -340,27 +351,27 @@ object PkgRepo {
     }
 
     /** 某个权限当前被哪些应用持有 */
-    fun holders(snap: Map<String, Map<String, Boolean>>, perm: String): List<String> {
+    fun holders(snap: Map<String, Map<String, PermState>>, perm: String): List<String> {
         val out = ArrayList<String>()
         for ((pkg, m) in snap) {
-            if (m[perm] == true) out.add(pkg)
+            if (m[perm]?.granted == true) out.add(pkg)
         }
         out.sort()
         return out
     }
 
     /**
-     * 申请了某个权限的全部应用，以及每个应用当前是否被授予。
+     * 申请了某个权限的全部应用，以及每个应用当前的状态。
      *
-     * `granted` 为 null 表示「申请了但系统里查不到授予状态」—— 界面上显示「未设置」，
+     * 状态为 null 表示「申请了但系统里查不到」—— 界面上显示「未设置」，
      * 不再像以前那样把这类应用直接从列表里漏掉。
      */
     fun declaredHolders(
         declared: Map<String, List<String>>,
-        snap: Map<String, Map<String, Boolean>>,
+        snap: Map<String, Map<String, PermState>>,
         perm: String
-    ): List<Pair<String, Boolean?>> {
-        val out = LinkedHashMap<String, Boolean?>()
+    ): List<Pair<String, PermState?>> {
+        val out = LinkedHashMap<String, PermState?>()
         for ((pkg, list) in declared) {
             if (list.contains(perm)) out[pkg] = snap[pkg]?.get(perm)
         }
@@ -369,5 +380,21 @@ object PkgRepo {
             if (m.containsKey(perm) && !out.containsKey(pkg)) out[pkg] = m[perm]
         }
         return out.keys.sorted().map { it to out[it] }
+    }
+
+    /**
+     * 已装应用实际声明过、但 [Catalog] 里没收录的权限。
+     *
+     * Android 自带的权限有两百多个，目录是手挑的常用子集。
+     * 列目录时把这些补在后面，免得「界面上没有」被误当成「系统里没有」。
+     */
+    fun extraPermissions(ctx: Context): List<String> {
+        val out = LinkedHashSet<String>()
+        for (list in declaredAll(ctx).values) {
+            for (p in list) {
+                if (p.startsWith("android.permission.") && !Catalog.isKnownPerm(p)) out.add(p)
+            }
+        }
+        return out.sorted()
     }
 }

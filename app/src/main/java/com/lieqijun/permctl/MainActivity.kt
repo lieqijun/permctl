@@ -27,7 +27,7 @@ class MainActivity : Activity() {
     private var rootOk = false
     private var busy = false
     private var apps: List<AppEntry> = emptyList()
-    private var snapshot: Map<String, Map<String, Boolean>> = emptyMap()
+    private var snapshot: Map<String, Map<String, PermState>> = emptyMap()
     private var counts: Map<String, Int> = emptyMap()
     private var query = ""
     private var sort = SORT_NAME
@@ -179,8 +179,8 @@ class MainActivity : Activity() {
             val c = HashMap<String, Int>()
             for ((pkg, m) in snap) {
                 var n = 0
-                for ((perm, granted) in m) {
-                    if (granted && Catalog.isSensitive(perm)) n++
+                for ((perm, st) in m) {
+                    if (st.granted && Catalog.isSensitive(perm)) n++
                 }
                 c[pkg] = n
             }
@@ -276,55 +276,78 @@ class MainActivity : Activity() {
     private fun manageable(perm: String): Boolean =
         PkgRepo.changeable(this, perm) || Catalog.permToOp.containsKey(perm)
 
+    private class PermOption(val name: String, val label: String, val group: String)
+
+    /**
+     * 全部权限：目录收录的 + 已装应用实际申请过但目录没收录的。
+     *
+     * Android 自带的权限两百多个，[Catalog] 只是手挑的常用子集。
+     * 把没收录的补在最后，免得「界面上没有」被当成「系统里没有」。
+     */
+    private fun permOptions(): List<PermOption> {
+        val out = ArrayList<PermOption>()
+        for (p in Catalog.perms) out.add(PermOption(p.name, p.label, p.group))
+        for (name in PkgRepo.extraPermissions(this)) {
+            out.add(PermOption(name, name.removePrefix("android.permission."), "目录未收录"))
+        }
+        return out
+    }
+
     private fun renderPerms() {
         val out = ArrayList<ListItem>()
         val hasSnap = snapshot.isNotEmpty()
 
-        // 「谁申请了」来自 PackageManager（一次调用拿全），「谁被允许」来自快照。
-        // 两个都算出来，徽标才能区分「没人申请」和「申请了但被拒」。
+        // 隐藏系统应用时，两个计数都只算看得见的应用 ——
+        // 否则徽标写着「12 个」、点进去只看到 3 个，对不上。
+        val showSys = Store.showSys(this)
+        val sys = PkgRepo.systemPackages(this)
+        fun visible(pkg: String) = showSys || !sys.contains(pkg)
+
         val declared = PkgRepo.declaredAll(this)
         val declCount = HashMap<String, Int>()
-        for (list in declared.values) {
-            for (p in list) {
-                if (Catalog.isKnownPerm(p)) declCount[p] = (declCount[p] ?: 0) + 1
+        for ((pkg, list) in declared) {
+            if (!visible(pkg)) continue
+            for (p in list) declCount[p] = (declCount[p] ?: 0) + 1
+        }
+
+        val grantedCount = HashMap<String, Int>()
+        for ((pkg, m) in snapshot) {
+            if (!visible(pkg)) continue
+            for ((perm, st) in m) {
+                if (st.granted) grantedCount[perm] = (grantedCount[perm] ?: 0) + 1
             }
         }
 
-        for (g in Catalog.permGroups) {
-            val group = ArrayList<ListItem>()
-            for (p in Catalog.perms) {
-                if (p.group != g) continue
-                if (!manageable(p.name)) continue
-
-                var n = 0
-                for (m in snapshot.values) {
-                    if (m[p.name] == true) n++
-                }
-                val decl = declCount[p.name] ?: 0
-                group.add(
-                    ListItem(
-                        title = p.label,
-                        sub = p.name.removePrefix("android.permission.") +
-                            if (decl > 0) " · $decl 个申请" else "",
-                        badge = when {
-                            !hasSnap -> "—"
-                            n > 0 -> "$n 个"
-                            decl > 0 -> "未授予"
-                            else -> "无人申请"
-                        },
-                        badgeColor = when {
-                            !hasSnap -> getColor(R.color.neutral)
-                            n > 0 -> getColor(R.color.warn)
-                            else -> getColor(R.color.neutral)
-                        },
-                        payload = p.name
-                    )
+        // 按分组输出，顺序沿用目录；没收录的落在最后一组
+        val groups = LinkedHashMap<String, ArrayList<ListItem>>()
+        for (opt in permOptions()) {
+            if (!manageable(opt.name)) continue
+            val n = grantedCount[opt.name] ?: 0
+            val decl = declCount[opt.name] ?: 0
+            groups.getOrPut(opt.group) { ArrayList() }.add(
+                ListItem(
+                    title = opt.label,
+                    sub = opt.name.removePrefix("android.permission.") +
+                        if (decl > 0) " · $decl 个申请" else "",
+                    badge = when {
+                        !hasSnap -> "—"
+                        n > 0 -> "$n 个"
+                        decl > 0 -> "未授予"
+                        else -> "无人申请"
+                    },
+                    badgeColor = when {
+                        !hasSnap -> getColor(R.color.neutral)
+                        n > 0 -> getColor(R.color.warn)
+                        else -> getColor(R.color.neutral)
+                    },
+                    payload = opt.name
                 )
-            }
-            // 整组都被过滤掉就不留空标题
-            if (group.isEmpty()) continue
+            )
+        }
+        for ((g, items) in groups) {
+            if (items.isEmpty()) continue
             out.add(ListItem(title = g, header = true))
-            out.addAll(group)
+            out.addAll(items)
         }
         permAdapter.submit(out)
     }
@@ -354,7 +377,8 @@ class MainActivity : Activity() {
         }
         ruleAdapter.submit(out)
         b.tvRuleHint.text = "规则只做「收紧」：撤销权限或忽略 AppOps，不会自动授权。" +
-            "点一行启用/停用，长按删除。每个新装应用只自动套用一次，之后你手动改的不再被覆盖。"
+            "点一行启用/停用，长按删除。每个新装应用只自动套用一次，之后你手动改的不再被覆盖。" +
+            "注意：权限规则只对运行时权限真正生效，普通权限和签名权限 pm 改不动。"
     }
 
     private fun selectTab(n: Int) {
@@ -428,13 +452,13 @@ class MainActivity : Activity() {
     }
 
     private fun pickPerm() {
-        // 只列真能撤销的运行时权限，签名/普通权限选了也是白选
-        val candidates = Catalog.perms.filter { PkgRepo.changeable(this, it.name) }
-        val labels = candidates.map { "${it.group} · ${it.label}" }.toTypedArray()
+        // 全部权限都列出来（含目录没收录的），不按「能不能改」过滤
+        val options = permOptions()
+        val labels = options.map { "${it.group} · ${it.label}" }.toTypedArray()
         AlertDialog.Builder(this)
-            .setTitle("选择权限")
+            .setTitle("选择权限（共 ${options.size} 项）")
             .setItems(labels) { _, i ->
-                val p = candidates[i]
+                val p = options[i]
                 chooseAction(KIND_PERM, p.name, p.label)
             }
             .setNegativeButton("取消", null)
