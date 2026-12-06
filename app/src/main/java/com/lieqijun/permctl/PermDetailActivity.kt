@@ -12,16 +12,21 @@ import com.lieqijun.permctl.databinding.ActivityPermDetailBinding
 import java.util.concurrent.Executors
 
 /**
- * 单个权限：申请了这个权限的所有应用，逐条或批量设置。
+ * 单个权限：申请了这个权限的所有应用，逐条或长按多选批量设置。
  *
- * 三件事跟以前不一样：
+ * 几个要点：
  *
  *  1. 列「申请者」而不是「持有者」。只看 `dumpsys` 里 granted=true 的，
  *     被拒绝的应用会整片消失 —— 而用户往往正是想把它们批量收紧或放开。
- *  2. 除了撤销，还能设 appop 的忽略 / 仅前台 / 拒绝 / 恢复默认。
- *     这几个模式只能走 `cmd appops set`，所以用 [Catalog.permToOp] 找到对应的 op。
- *  3. 不再每次进来重跑几 MB 的 `dumpsys package`。快照由主界面读好后放在
- *     [PkgRepo] 里共享，这里直接命中，那个「读取中…」基本不会再出现。
+ *  2. 动作按「这个权限到底能不能改」来给：
+ *     - dangerous 运行时权限才给「允许 / 撤销」（`pm grant/revoke` 真的有效）
+ *     - 有对应 appop 才给「忽略 / 仅前台 / 拒绝 / 恢复默认」
+ *     普通权限（INTERNET 之类）和签名权限（无障碍、读取日志）`pm` 会直接拒绝，
+ *     系统设置里也不会跟着变，所以不给这个选项。
+ *  3. 多选靠整行底色加深表示，不加勾选框、不加额外按钮；
+ *     底部那颗按钮在选中状态下变成「设置选中的 N 个」。
+ *  4. 不再每次进来重跑几 MB 的 `dumpsys package`。快照由主界面读好后放在
+ *     [PkgRepo] 里共享，这里直接命中。
  */
 class PermDetailActivity : Activity() {
 
@@ -32,6 +37,7 @@ class PermDetailActivity : Activity() {
 
     private var perm = ""
     private var op = ""
+    private var canPerm = false
     private var rows: List<Row> = emptyList()
 
     /** 多选集合。为空且 selectMode 为 false 时就是普通列表 */
@@ -59,14 +65,17 @@ class PermDetailActivity : Activity() {
             return
         }
         op = Catalog.permToOp[perm] ?: ""
+        canPerm = PkgRepo.changeable(this, perm)
         actionBar?.title = Catalog.permLabel(perm)
 
         adapter = RowAdapter(this)
         b.lvApps.adapter = adapter
 
         b.lvApps.setOnItemClickListener { _, _, pos, _ ->
-            val pkg = (adapter.getItem(pos) as ListItem).payload as? String ?: return@setOnItemClickListener
-            if (selectMode) toggle(pkg) else askOne(pkg)
+            val pkg = (adapter.getItem(pos) as ListItem).payload as? String
+            if (pkg != null) {
+                if (selectMode) toggle(pkg) else askOne(pkg)
+            }
         }
         b.lvApps.setOnItemLongClickListener { _, _, pos, _ ->
             val pkg = (adapter.getItem(pos) as ListItem).payload as? String
@@ -79,8 +88,9 @@ class PermDetailActivity : Activity() {
             }
         }
 
-        b.btnBatch.setOnClickListener { onBatchButton() }
-        b.btnRevokeAll.setOnClickListener { confirmRevokeAll() }
+        b.btnRevokeAll.setOnClickListener {
+            if (selectMode) batchAction() else confirmRevokeAll()
+        }
 
         load()
     }
@@ -146,12 +156,12 @@ class PermDetailActivity : Activity() {
         sb.append(perm.removePrefix("android.permission."))
         sb.append(" · ").append(list.size).append(" 个应用申请")
         if (grantedN > 0) sb.append("，").append(grantedN).append(" 个已允许")
-        if (op.isNotEmpty()) {
-            sb.append('\n').append("对应 AppOps：").append(Catalog.opLabel(op))
-            sb.append(" · 点一行可选忽略 / 仅前台 / 拒绝")
-        } else {
-            sb.append('\n').append("这个权限没有对应的 AppOps，只能允许或撤销")
-        }
+
+        val hints = ArrayList<String>()
+        if (op.isNotEmpty()) hints.add("点一行可设忽略 / 仅前台 / 拒绝")
+        if (list.isNotEmpty()) hints.add("长按可多选")
+        if (hints.isNotEmpty()) sb.append('\n').append(hints.joinToString(" · "))
+
         if (selectMode) sb.append('\n').append("已选 ").append(selected.size).append(" 个")
         b.tvHead.text = sb.toString()
 
@@ -160,7 +170,7 @@ class PermDetailActivity : Activity() {
             out.add(
                 ListItem(
                     title = "没有应用申请这个权限",
-                    sub = if (Store.showSys(this)) "" else "系统应用当前被隐藏，可到「按应用」页勾上「系统应用」"
+                    sub = if (Store.showSys(this)) "" else "系统应用当前被隐藏，可在「按应用」页勾上「系统应用」"
                 )
             )
         } else {
@@ -174,25 +184,23 @@ class PermDetailActivity : Activity() {
                 if (r.system) sub.append(" · 系统应用")
                 if (r.mode.isNotEmpty()) sub.append(" · AppOps ").append(Catalog.opStateText(r.mode))
 
-                val title = if (selectMode) {
-                    (if (selected.contains(r.pkg)) "☑ " else "☐ ") + r.label
-                } else {
-                    r.label
-                }
                 out.add(
                     ListItem(
-                        title = title,
+                        title = r.label,
                         sub = sub.toString(),
                         badge = state,
                         badgeColor = if (r.granted == true) getColor(R.color.warn) else getColor(R.color.neutral),
                         icon = r.icon,
+                        // 选中就整行加深，不加勾选框
+                        highlight = selected.contains(r.pkg),
                         payload = r.pkg
                     )
                 )
             }
         }
         adapter.submit(out)
-        b.btnBatch.text = if (selected.isEmpty()) "长按应用多选" else "设置选中的 ${selected.size} 个"
+        b.btnRevokeAll.text =
+            if (selectMode) "设置选中的 ${selected.size} 个" else "全部撤销"
     }
 
     // ---------------- 多选 ----------------
@@ -209,22 +217,21 @@ class PermDetailActivity : Activity() {
         render(rows)
     }
 
-    private fun onBatchButton() {
-        if (selected.isEmpty()) {
-            toast("长按一行进入多选，再点其它行加减")
-            return
-        }
+    private fun batchAction() {
         val pkgs = selected.toList()
+        if (pkgs.isEmpty()) return
         askAction("选中的 ${pkgs.size} 个应用", pkgs)
     }
 
     // ---------------- 改 ----------------
 
-    /** 这个权限能做的动作。有对应 appop 才把 appop 那几项带上 */
+    /** 这个权限能做的动作：运行时权限才给允许/撤销，有 appop 才给那四种模式 */
     private fun actionLabels(): List<String> {
         val list = ArrayList<String>()
-        list.add("允许")
-        list.add("拒绝（撤销权限）")
+        if (canPerm) {
+            list.add("允许")
+            list.add("拒绝（撤销权限）")
+        }
         if (op.isNotEmpty()) {
             list.add("忽略（拒绝但不报错）")
             list.add("仅前台允许")
@@ -235,25 +242,42 @@ class PermDetailActivity : Activity() {
     }
 
     /** 与 [actionLabels] 一一对应 */
-    private fun actionKeys(): List<String> =
-        if (op.isEmpty()) {
-            listOf("allow", "revoke")
-        } else {
-            listOf("allow", "revoke", "ignore", "foreground", "deny", "default")
+    private fun actionKeys(): List<String> {
+        val list = ArrayList<String>()
+        if (canPerm) {
+            list.add("allow")
+            list.add("revoke")
         }
+        if (op.isNotEmpty()) {
+            list.add("ignore")
+            list.add("foreground")
+            list.add("deny")
+            list.add("default")
+        }
+        return list
+    }
 
     private fun askOne(pkg: String) {
         askAction(PkgRepo.label(this, pkg), listOf(pkg))
     }
 
     private fun askAction(who: String, pkgs: List<String>) {
-        val labels = actionLabels().toTypedArray()
+        val labels = actionLabels()
+        if (labels.isEmpty()) {
+            toast("这个权限没法用命令改")
+            return
+        }
         AlertDialog.Builder(this)
             .setTitle("${Catalog.permLabel(perm)} · $who")
-            .setItems(labels) { _, which ->
+            .setItems(labels.toTypedArray()) { _, which ->
                 val key = actionKeys()[which]
                 if (key == "revoke") {
-                    confirm("撤销", "会立刻结束目标应用进程，这是系统行为。", pkgs, key)
+                    AlertDialog.Builder(this)
+                        .setTitle("撤销")
+                        .setMessage("会立刻结束目标应用进程，这是系统行为。")
+                        .setPositiveButton("确定") { _, _ -> runAction(pkgs, key) }
+                        .setNegativeButton("取消", null)
+                        .show()
                 } else {
                     runAction(pkgs, key)
                 }
@@ -262,16 +286,7 @@ class PermDetailActivity : Activity() {
             .show()
     }
 
-    private fun confirm(title: String, msg: String, pkgs: List<String>, key: String) {
-        AlertDialog.Builder(this)
-            .setTitle(title)
-            .setMessage(msg)
-            .setPositiveButton("确定") { _, _ -> runAction(pkgs, key) }
-            .setNegativeButton("取消", null)
-            .show()
-    }
-
-    /** 与 [actionKeys] 对应的中文，写日志和提示用 */
+    /** 与 [actionKeys] 对应的中文，写提示用 */
     private fun actionText(key: String): String = when (key) {
         "allow" -> "允许"
         "revoke" -> "撤销"
@@ -313,7 +328,6 @@ class PermDetailActivity : Activity() {
                 if (ok) n++
             }
             val what = actionText(key)
-            Store.log(this, "$what ${Catalog.permLabel(p)}：$n/${pkgs.size} 个应用")
             Dirty.changed = true
             ui.post {
                 toast("$what：成功 $n 个，失败 ${pkgs.size - n} 个")
@@ -329,6 +343,10 @@ class PermDetailActivity : Activity() {
         val targets = rows.filter { it.granted == true }.map { it.pkg }
         if (targets.isEmpty()) {
             toast("没有已允许的应用")
+            return
+        }
+        if (!canPerm) {
+            toast("这个权限没法用命令撤销")
             return
         }
         AlertDialog.Builder(this)

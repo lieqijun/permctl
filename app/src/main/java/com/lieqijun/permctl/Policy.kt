@@ -111,7 +111,6 @@ object Policy {
         for (a in PkgRepo.apps(ctx)) known.add(a.pkg)
         Store.saveKnown(ctx, known)
         Store.markSeeded(ctx)
-        Store.log(ctx, "首次启动：记录 ${known.size} 个已装应用作为基线，规则从下一个新装开始生效")
     }
 
     /**
@@ -131,16 +130,8 @@ object Policy {
         val rules = Store.rules(ctx).filter { it.enabled }
         if (rules.isNotEmpty()) {
             val changes = apply(ctx, pkg, rules, dryRun = false)
-            if (changes.isEmpty()) {
-                Store.log(ctx, "新装 $pkg：没有匹配到需要收紧的项")
-            } else {
-                for (ch in changes) {
-                    val mark = if (ch.applied) "" else "（失败）"
-                    Store.log(ctx, "新装 $pkg · ${ch.target} ${ch.from}→${ch.to}$mark")
-                }
-                // 刚改过权限，全量快照已经不准了
-                PkgRepo.invalidate()
-            }
+            // 只要动过权限，全量快照就不准了
+            if (changes.isNotEmpty()) PkgRepo.invalidate()
         }
 
         known.add(pkg)

@@ -75,18 +75,6 @@
             android:text="新装默认"
             android:textColor="@color/text_secondary"
             android:textSize="14sp" />
-
-        <TextView
-            android:id="@+id/tab3"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:gravity="center"
-            android:paddingTop="11dp"
-            android:paddingBottom="11dp"
-            android:text="日志"
-            android:textColor="@color/text_secondary"
-            android:textSize="14sp" />
     </LinearLayout>
 
     <View
@@ -108,22 +96,43 @@
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_margin="10dp"
-                android:gravity="center_vertical"
+                android:layout_marginLeft="10dp"
+                android:layout_marginTop="10dp"
+                android:layout_marginRight="10dp"
                 android:orientation="horizontal">
 
                 <EditText
                     android:id="@+id/etSearch"
-                    android:layout_width="0dp"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_weight="1"
                     android:background="@color/card"
                     android:hint="搜索应用名或包名"
                     android:inputType="text"
                     android:maxLines="1"
                     android:padding="10dp"
+                    android:textColor="@color/text_primary"
                     android:textColorHint="@color/text_secondary"
                     android:textSize="14sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginLeft="10dp"
+                android:layout_marginRight="10dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/tvSort"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:paddingTop="8dp"
+                    android:paddingBottom="8dp"
+                    android:text="排序：按应用名称"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="12sp" />
 
                 <CheckBox
                     android:id="@+id/cbSys"
@@ -131,6 +140,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginStart="8dp"
                     android:text="系统应用"
+                    android:textColor="@color/text_primary"
                     android:textSize="13sp" />
             </LinearLayout>
 
@@ -208,30 +218,6 @@
                     android:text="应用到已装应用"
                     android:textSize="13sp" />
             </LinearLayout>
-        </LinearLayout>
-
-        <LinearLayout
-            android:id="@+id/page3"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:orientation="vertical"
-            android:visibility="gone">
-
-            <ListView
-                android:id="@+id/lvLogs"
-                android:layout_width="match_parent"
-                android:layout_height="0dp"
-                android:layout_weight="1"
-                android:divider="@null"
-                android:dividerHeight="0dp" />
-
-            <Button
-                android:id="@+id/btnClearLog"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_margin="8dp"
-                android:text="清空日志"
-                android:textSize="13sp" />
         </LinearLayout>
     </FrameLayout>
 </LinearLayout>

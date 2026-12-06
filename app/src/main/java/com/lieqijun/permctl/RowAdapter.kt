@@ -53,7 +53,11 @@ class RowAdapter(private val ctx: Context) : BaseAdapter() {
             return view
         }
 
-        view.setBackgroundColor(ctx.getColor(R.color.card))
+        // 多选时整行底色加深。靠颜色表达选中，不用勾选框 —— 行本身就有两行文字，
+        // 再加个框既挤又难看。
+        view.setBackgroundColor(
+            ctx.getColor(if (item.highlight) R.color.selected else R.color.card)
+        )
         bind.tvTitle.text = item.title
         bind.tvTitle.setTextColor(ctx.getColor(R.color.text_primary))
         bind.tvTitle.textSize = 14f

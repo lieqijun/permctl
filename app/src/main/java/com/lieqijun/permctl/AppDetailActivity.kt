@@ -11,6 +11,7 @@ import android.view.MenuItem
 import android.view.View
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import com.lieqijun.permctl.databinding.ActivityAppDetailBinding
 import com.lieqijun.permctl.databinding.ItemRowBinding
 import java.util.concurrent.Executors
@@ -108,16 +109,20 @@ class AppDetailActivity : Activity() {
         }
         for (name in permList) {
             val granted = perms[name]
+            val can = PkgRepo.changeable(this, name)
             addRow(
                 container = b.llPerms,
                 title = Catalog.permLabel(name),
-                sub = name.removePrefix("android.permission."),
+                sub = name.removePrefix("android.permission.") +
+                    if (can) "" else " · 只能去系统设置里改",
                 state = Catalog.permStateText(granted),
                 color = when (granted) {
                     true -> getColor(R.color.warn)
                     else -> getColor(R.color.neutral)
                 }
-            ) { askPerm(name) }
+            ) {
+                if (can) askPerm(name) else toast("「${Catalog.permLabel(name)}」不是运行时权限，pm 改不动，请到系统设置里改")
+            }
         }
 
         // ---- AppOps ----
@@ -196,10 +201,6 @@ class AppDetailActivity : Activity() {
                     // 共享快照就地修正：回主界面时不用重跑 dumpsys
                     PkgRepo.patchPerm(target, perm, want)
                     Catalog.permToOp[perm]?.let { PkgRepo.invalidateOp(it) }
-                    Store.log(
-                        this,
-                        "${if (want) "授予" else "撤销"} $target 的 ${Catalog.permLabel(perm)}"
-                    )
                     Dirty.changed = true
                     reload()
                 }
@@ -217,7 +218,6 @@ class AppDetailActivity : Activity() {
                 io.execute {
                     Shell.setOp(target, op, mode)
                     PkgRepo.invalidateOp(op)
-                    Store.log(this, "设置 $target 的 ${Catalog.opLabel(op)} → ${Catalog.opStateText(mode)}")
                     Dirty.changed = true
                     reload()
                 }
@@ -237,18 +237,25 @@ class AppDetailActivity : Activity() {
                     val perms = PkgRepo.permStates(target)
                     var n = 0
                     for (p in declared) {
-                        if (Catalog.isKnownPerm(p) && perms[p] == true) {
+                        // 只有运行时权限撤得动，别的 pm 会直接拒绝
+                        if (Catalog.isKnownPerm(p) && perms[p] == true && PkgRepo.changeable(this, p)) {
                             if (Shell.setPerm(target, p, false)) n++
                             PkgRepo.patchPerm(target, p, false)
                             Catalog.permToOp[p]?.let { PkgRepo.invalidateOp(it) }
                         }
                     }
-                    Store.log(this, "撤销 $target 的全部运行时权限：$n 项")
                     Dirty.changed = true
-                    reload()
+                    ui.post {
+                        if (n > 0) toast("已撤销 $n 项")
+                        reload()
+                    }
                 }
             }
             .setNegativeButton("取消", null)
             .show()
+    }
+
+    private fun toast(s: String) {
+        Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
     }
 }

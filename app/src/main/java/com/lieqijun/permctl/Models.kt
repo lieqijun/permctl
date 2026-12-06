@@ -8,7 +8,11 @@ data class AppEntry(
     val label: String,
     val uid: Int,
     val system: Boolean,
-    val icon: Drawable?
+    val icon: Drawable?,
+    /** PackageInfo.firstInstallTime，毫秒 */
+    val firstInstall: Long = 0L,
+    /** PackageInfo.lastUpdateTime，毫秒 */
+    val lastUpdate: Long = 0L
 )
 
 /** 所有列表共用的一行，靠 header 区分分组标题 */
@@ -19,11 +23,30 @@ class ListItem(
     val badgeColor: Int = 0,
     val icon: Drawable? = null,
     val header: Boolean = false,
+    /** 多选时选中：整行底色加深，代替勾选框 */
+    val highlight: Boolean = false,
     val payload: Any? = null
 )
 
 const val KIND_PERM = 1
 const val KIND_OP = 2
+
+// ---------------- 应用列表排序 ----------------
+
+const val SORT_NAME = 0
+const val SORT_INSTALL_DESC = 1
+const val SORT_INSTALL_ASC = 2
+const val SORT_UPDATE_DESC = 3
+const val SORT_UPDATE_ASC = 4
+
+/** 下标就是上面那组常量，弹窗里按这个顺序列 */
+val SORT_LABELS = arrayOf(
+    "按应用名称",
+    "按安装时间（新 → 旧）",
+    "按安装时间（旧 → 新）",
+    "按更新时间（新 → 旧）",
+    "按更新时间（旧 → 新）"
+)
 
 /** 详情页改过东西之后，主界面回来要重新读一遍状态 */
 object Dirty {

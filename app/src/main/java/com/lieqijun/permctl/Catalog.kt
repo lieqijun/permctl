@@ -219,8 +219,13 @@ object Catalog {
 
     /**
      * 部分 appop 对应一个可以查到的运行时权限，用来判断「这个应用到底用不用得上」。
-     * 表里没有的（剪贴板、后台运行、开机自启等）本来就没有权限门槛，
+     * 表里没有的（剪贴板、后台运行等）本来就没有权限门槛，
      * 只能靠 appop 管，所以对任何新装应用都直接生效。
+     *
+     * 另外几个是「普通权限 + appop 双闸门」的：开机自启、前台服务、修改系统设置、
+     * 管理全部文件、精确定时。这些权限本身 `pm revoke` 改不动，
+     * 但对应的 appop 是真正生效的那道闸，所以也收进来 ——
+     * 否则它们在界面上只剩一个点不动的「撤销」。
      */
     val opPermHint: Map<String, String> = mapOf(
         "CAMERA" to PREFIX + "CAMERA",
@@ -239,7 +244,12 @@ object Catalog {
         "REQUEST_INSTALL_PACKAGES" to PREFIX + "REQUEST_INSTALL_PACKAGES",
         "QUERY_ALL_PACKAGES" to PREFIX + "QUERY_ALL_PACKAGES",
         "BODY_SENSORS" to PREFIX + "BODY_SENSORS",
-        "ACTIVITY_RECOGNITION" to PREFIX + "ACTIVITY_RECOGNITION"
+        "ACTIVITY_RECOGNITION" to PREFIX + "ACTIVITY_RECOGNITION",
+        "BOOT_COMPLETED" to PREFIX + "RECEIVE_BOOT_COMPLETED",
+        "START_FOREGROUND" to PREFIX + "FOREGROUND_SERVICE",
+        "WRITE_SETTINGS" to PREFIX + "WRITE_SETTINGS",
+        "MANAGE_EXTERNAL_STORAGE" to PREFIX + "MANAGE_EXTERNAL_STORAGE",
+        "SCHEDULE_EXACT_ALARM" to PREFIX + "SCHEDULE_EXACT_ALARM"
     )
 
     /**

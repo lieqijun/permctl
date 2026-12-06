@@ -20,5 +20,8 @@
     <color name="chip">#E8EEF7</color>
     <color name="header_bg">#EDF0F4</color>
 
+    <!-- 多选时选中行的底色：比 card 深一档，靠颜色而不是勾选框表达选中 -->
+    <color name="selected">#D6E4F7</color>
+
     <color name="ic_launcher_background">#1565C0</color>
 </resources>

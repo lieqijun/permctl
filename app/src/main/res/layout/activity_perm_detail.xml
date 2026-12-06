@@ -27,29 +27,11 @@
         android:divider="@null"
         android:dividerHeight="0dp" />
 
-    <LinearLayout
+    <Button
+        android:id="@+id/btnRevokeAll"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:background="@color/card"
-        android:orientation="horizontal"
-        android:padding="8dp">
-
-        <Button
-            android:id="@+id/btnBatch"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginEnd="6dp"
-            android:layout_weight="1"
-            android:text="长按应用多选"
-            android:textSize="13sp" />
-
-        <Button
-            android:id="@+id/btnRevokeAll"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="6dp"
-            android:layout_weight="1"
-            android:text="全部撤销"
-            android:textSize="13sp" />
-    </LinearLayout>
+        android:layout_margin="8dp"
+        android:text="全部撤销"
+        android:textSize="13sp" />
 </LinearLayout>

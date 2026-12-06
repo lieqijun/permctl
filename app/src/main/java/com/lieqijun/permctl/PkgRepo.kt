@@ -2,7 +2,9 @@ package com.lieqijun.permctl
 
 import android.content.Context
 import android.content.pm.ApplicationInfo
+import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
+import android.content.pm.PermissionInfo
 import android.graphics.drawable.Drawable
 import java.util.concurrent.ConcurrentHashMap
 
@@ -62,6 +64,7 @@ object PkgRepo {
 
     private val labelCache = ConcurrentHashMap<String, String>()
     private val iconCache = ConcurrentHashMap<String, Drawable>()
+    private val changeCache = ConcurrentHashMap<String, Boolean>()
 
     /** 有快照就可以直接渲染，不必先显示「读取中…」 */
     fun hasSnapshot(): Boolean = snapCache != null
@@ -93,19 +96,27 @@ object PkgRepo {
 
     // ---------------- 应用清单 ----------------
 
+    /**
+     * 应用清单。
+     *
+     * 用 `getInstalledPackages` 而不是 `getInstalledApplications`：
+     * 排序要按安装时间 / 更新时间，那两个字段只有 PackageInfo 上有。
+     */
+    @Suppress("DEPRECATION")
     fun apps(ctx: Context): List<AppEntry> {
         val pm = ctx.packageManager
-        val list: List<ApplicationInfo> = try {
-            pm.getInstalledApplications(0)
+        val list: List<PackageInfo> = try {
+            pm.getInstalledPackages(0)
         } catch (_: Throwable) {
             emptyList()
         }
         val out = ArrayList<AppEntry>(list.size)
-        for (ai in list) {
+        for (pi in list) {
+            val ai = pi.applicationInfo ?: continue
             val label = try {
                 ai.loadLabel(pm).toString()
             } catch (_: Throwable) {
-                ai.packageName
+                pi.packageName
             }
             val icon = try {
                 ai.loadIcon(pm)
@@ -114,16 +125,41 @@ object PkgRepo {
             }
             out.add(
                 AppEntry(
-                    pkg = ai.packageName,
+                    pkg = pi.packageName,
                     label = label,
                     uid = ai.uid,
                     system = (ai.flags and ApplicationInfo.FLAG_SYSTEM) != 0,
-                    icon = icon
+                    icon = icon,
+                    firstInstall = pi.firstInstallTime,
+                    lastUpdate = pi.lastUpdateTime
                 )
             )
         }
         out.sortBy { it.label.lowercase() }
         return out
+    }
+
+    /**
+     * 这个权限能不能被 `pm grant` / `pm revoke` 真正改动。
+     *
+     * 只有 protectionLevel 是 dangerous 的运行时权限才行。别的都是白费力气：
+     *  - INTERNET、WAKE_LOCK、RECEIVE_BOOT_COMPLETED 这类普通权限
+     *  - 无障碍、通知使用权、读取日志 这类签名权限
+     * `pm revoke` 对它们只会回一句 "not a changeable permission type"，
+     * 状态不动，系统设置里的开关也不会变 —— 所以界面上压根不该给这个选项。
+     */
+    fun changeable(ctx: Context, perm: String): Boolean {
+        changeCache[perm]?.let { return it }
+        val v = try {
+            val info = ctx.packageManager.getPermissionInfo(perm, 0)
+            (info.protectionLevel and PermissionInfo.PROTECTION_MASK_BASE) ==
+                PermissionInfo.PROTECTION_DANGEROUS
+        } catch (_: Throwable) {
+            // 查不到（设备上没定义这个权限）就当改不了
+            false
+        }
+        changeCache[perm] = v
+        return v
     }
 
     /** 应用名，按包名缓存 —— 按权限页一次要显示上百个，逐个查会拖慢渲染 */

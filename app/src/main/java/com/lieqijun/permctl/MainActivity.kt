@@ -8,8 +8,6 @@ import android.os.Handler
 import android.os.Looper
 import android.text.Editable
 import android.text.TextWatcher
-import android.view.Menu
-import android.view.MenuItem
 import android.view.View
 import android.widget.Toast
 import com.lieqijun.permctl.databinding.ActivityMainBinding
@@ -21,7 +19,6 @@ class MainActivity : Activity() {
     private lateinit var appAdapter: RowAdapter
     private lateinit var permAdapter: RowAdapter
     private lateinit var ruleAdapter: RowAdapter
-    private lateinit var logAdapter: RowAdapter
 
     /** 所有 root 命令都在这个单线程里排队：常驻 shell 本身不并发，排队比抢锁省心 */
     private val io = Executors.newSingleThreadExecutor()
@@ -33,6 +30,7 @@ class MainActivity : Activity() {
     private var snapshot: Map<String, Map<String, Boolean>> = emptyMap()
     private var counts: Map<String, Int> = emptyMap()
     private var query = ""
+    private var sort = SORT_NAME
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -42,17 +40,14 @@ class MainActivity : Activity() {
         appAdapter = RowAdapter(this)
         permAdapter = RowAdapter(this)
         ruleAdapter = RowAdapter(this)
-        logAdapter = RowAdapter(this)
 
         b.lvApps.adapter = appAdapter
         b.lvPerms.adapter = permAdapter
         b.lvRules.adapter = ruleAdapter
-        b.lvLogs.adapter = logAdapter
 
         b.tab0.setOnClickListener { selectTab(0) }
         b.tab1.setOnClickListener { selectTab(1) }
         b.tab2.setOnClickListener { selectTab(2) }
-        b.tab3.setOnClickListener { selectTab(3) }
 
         b.tvRoot.setOnClickListener { boot() }
 
@@ -72,6 +67,9 @@ class MainActivity : Activity() {
             Store.saveShowSys(this, checked)
             renderApps()
         }
+
+        sort = Store.sort(this)
+        b.tvSort.setOnClickListener { pickSort() }
 
         b.lvApps.setOnItemClickListener { _, _, pos, _ ->
             val pkg = (appAdapter.getItem(pos) as ListItem).payload as? String
@@ -112,14 +110,9 @@ class MainActivity : Activity() {
 
         b.btnAddRule.setOnClickListener { pickRuleKind() }
         b.btnApplyAll.setOnClickListener { previewApplyAll() }
-        b.btnClearLog.setOnClickListener {
-            Store.clearLogs(this)
-            renderLogs()
-        }
 
         selectTab(0)
         renderRules()
-        renderLogs()
         boot()
     }
 
@@ -130,24 +123,6 @@ class MainActivity : Activity() {
             // 详情页改完一项会就地修正快照，所以这里不用重跑 dumpsys，命中缓存即可秒回
             if (rootOk) refresh()
         }
-    }
-
-    override fun onCreateOptionsMenu(menu: Menu): Boolean {
-        menuInflater.inflate(R.menu.main, menu)
-        return true
-    }
-
-    override fun onOptionsItemSelected(item: MenuItem): Boolean {
-        if (item.itemId == R.id.mRefresh) {
-            if (!rootOk) {
-                boot()
-            } else {
-                PkgRepo.invalidate()
-                refresh(force = true)
-            }
-            return true
-        }
-        return super.onOptionsItemSelected(item)
     }
 
     // ---------------- 启动与刷新 ----------------
@@ -181,8 +156,6 @@ class MainActivity : Activity() {
 
     /**
      * @param force true 时丢掉缓存重新 `dumpsys package`；false 时用 PkgRepo 里 5 分钟内的快照。
-     *
-     * 平时进页面走缓存（秒开），只有从详情页改完东西回来、或者手动点「重新读取」才强制重读。
      */
     private fun refresh(force: Boolean = false) {
         b.tvStat.text = "读取中…"
@@ -226,10 +199,7 @@ class MainActivity : Activity() {
                 0
             }
             if (caught > 0) {
-                ui.post {
-                    renderLogs()
-                    toast("补处理了 $caught 个新装应用")
-                }
+                ui.post { toast("补处理了 $caught 个新装应用") }
             }
         }
     }
@@ -240,8 +210,17 @@ class MainActivity : Activity() {
         val wl = Store.whitelist(this)
         // 搜索时不套系统应用过滤：搜 "com.android" 就是想找系统包
         val showSys = b.cbSys.isChecked || query.isNotEmpty()
+
+        val sorted = when (sort) {
+            SORT_INSTALL_DESC -> apps.sortedByDescending { it.firstInstall }
+            SORT_INSTALL_ASC -> apps.sortedBy { it.firstInstall }
+            SORT_UPDATE_DESC -> apps.sortedByDescending { it.lastUpdate }
+            SORT_UPDATE_ASC -> apps.sortedBy { it.lastUpdate }
+            else -> apps
+        }
+
         val out = ArrayList<ListItem>()
-        for (a in apps) {
+        for (a in sorted) {
             if (a.system && !showSys) continue
             if (query.isNotEmpty() &&
                 !a.label.lowercase().contains(query) &&
@@ -269,7 +248,33 @@ class MainActivity : Activity() {
             )
         }
         appAdapter.submit(out)
+        b.tvSort.text = "排序：" + SORT_LABELS[sort]
     }
+
+    private fun pickSort() {
+        AlertDialog.Builder(this)
+            .setTitle("排序方式")
+            .setSingleChoiceItems(SORT_LABELS, sort) { d, which ->
+                sort = which
+                Store.saveSort(this, which)
+                renderApps()
+                d.dismiss()
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    /**
+     * 「按权限」列表只留真正管得动的权限。
+     *
+     * 判据两条，满足一条就留：
+     *  - 是 dangerous 运行时权限 —— `pm revoke` 真能撤
+     *  - 有对应的 appop —— 能用 `cmd appops set` 设忽略 / 仅前台
+     * 剩下的（INTERNET、无障碍、读取日志 这些普通/签名权限）`pm` 会直接拒绝，
+     * 系统设置里也不会跟着变，列出来只会点了个寂寞。
+     */
+    private fun manageable(perm: String): Boolean =
+        PkgRepo.changeable(this, perm) || Catalog.permToOp.containsKey(perm)
 
     private fun renderPerms() {
         val out = ArrayList<ListItem>()
@@ -286,15 +291,17 @@ class MainActivity : Activity() {
         }
 
         for (g in Catalog.permGroups) {
-            out.add(ListItem(title = g, header = true))
+            val group = ArrayList<ListItem>()
             for (p in Catalog.perms) {
                 if (p.group != g) continue
+                if (!manageable(p.name)) continue
+
                 var n = 0
                 for (m in snapshot.values) {
                     if (m[p.name] == true) n++
                 }
                 val decl = declCount[p.name] ?: 0
-                out.add(
+                group.add(
                     ListItem(
                         title = p.label,
                         sub = p.name.removePrefix("android.permission.") +
@@ -314,6 +321,10 @@ class MainActivity : Activity() {
                     )
                 )
             }
+            // 整组都被过滤掉就不留空标题
+            if (group.isEmpty()) continue
+            out.add(ListItem(title = g, header = true))
+            out.addAll(group)
         }
         permAdapter.submit(out)
     }
@@ -346,24 +357,12 @@ class MainActivity : Activity() {
             "点一行启用/停用，长按删除。每个新装应用只自动套用一次，之后你手动改的不再被覆盖。"
     }
 
-    private fun renderLogs() {
-        val logs = Store.logs(this)
-        val out = ArrayList<ListItem>()
-        if (logs.isEmpty()) {
-            out.add(ListItem(title = "暂无记录"))
-        } else {
-            for (l in logs) out.add(ListItem(title = l))
-        }
-        logAdapter.submit(out)
-    }
-
     private fun selectTab(n: Int) {
         b.page0.visibility = if (n == 0) View.VISIBLE else View.GONE
         b.page1.visibility = if (n == 1) View.VISIBLE else View.GONE
         b.page2.visibility = if (n == 2) View.VISIBLE else View.GONE
-        b.page3.visibility = if (n == 3) View.VISIBLE else View.GONE
 
-        val tabs = arrayOf(b.tab0, b.tab1, b.tab2, b.tab3)
+        val tabs = arrayOf(b.tab0, b.tab1, b.tab2)
         for (i in tabs.indices) {
             tabs[i].setTextColor(getColor(if (i == n) R.color.text_on_primary else R.color.text_secondary))
             tabs[i].setBackgroundColor(getColor(if (i == n) R.color.primary else R.color.card))
@@ -372,7 +371,6 @@ class MainActivity : Activity() {
         when (n) {
             1 -> renderPerms()
             2 -> renderRules()
-            3 -> renderLogs()
         }
     }
 
@@ -430,11 +428,13 @@ class MainActivity : Activity() {
     }
 
     private fun pickPerm() {
-        val labels = Catalog.perms.map { "${it.group} · ${it.label}" }.toTypedArray()
+        // 只列真能撤销的运行时权限，签名/普通权限选了也是白选
+        val candidates = Catalog.perms.filter { PkgRepo.changeable(this, it.name) }
+        val labels = candidates.map { "${it.group} · ${it.label}" }.toTypedArray()
         AlertDialog.Builder(this)
             .setTitle("选择权限")
             .setItems(labels) { _, i ->
-                val p = Catalog.perms[i]
+                val p = candidates[i]
                 chooseAction(KIND_PERM, p.name, p.label)
             }
             .setNegativeButton("取消", null)
@@ -549,15 +549,12 @@ class MainActivity : Activity() {
                 }
                 for (c in changes) {
                     if (c.applied) ok++ else fail++
-                    Store.log(this, "批量 ${a.pkg} · ${c.target} ${c.from}→${c.to}")
                 }
                 known.add(a.pkg)
             }
             Store.saveKnown(this, known)
-            Store.log(this, "批量套用完成：成功 $ok 项，失败 $fail 项")
             ui.post {
                 toast("完成：成功 $ok 项，失败 $fail 项")
-                renderLogs()
                 PkgRepo.invalidate()
                 refresh(force = true)
             }
