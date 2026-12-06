@@ -164,8 +164,20 @@ class PermDetailActivity : Activity() {
         }
     }
 
-    /** 0 = 已允许，1 = 还没决定，2 = 已拒绝 / 未设置 */
+    /**
+     * 排序档位。必须和 [badgeOf] 显示的状态一致 —— 徽标写着「已忽略」的行
+     * 就不能排在「已允许」那一档里，否则整列看起来就是没排序。
+     *
+     * 以前这里只看 `state.granted`，忽略了 appop：权限是允许的、但 appop 被设成
+     * 忽略/拒绝的应用，徽标显示「已忽略」却仍然混在已允许的最上面。
+     *
+     * 0 = 真正生效的允许
+     * 1 = 仅前台 / 还没问过
+     * 2 = 已忽略 / 已拒绝 / 未设置
+     */
     private fun rank(r: Row): Int = when {
+        r.mode == "ignore" || r.mode == "deny" -> 2
+        r.mode == "foreground" -> 1
         r.state?.granted == true -> 0
         r.state != null && !r.state.decided -> 1
         else -> 2
@@ -176,20 +188,24 @@ class PermDetailActivity : Activity() {
         selected.retainAll(list.map { it.pkg }.toSet())
         if (selected.isEmpty()) selectMode = false
 
-        val grantedN = list.count { it.state?.granted == true }
-        val askN = list.count { it.state != null && !it.state.granted && !it.state.decided }
+        // 三个档位的数量，和列表的排序档位一一对应，这样「为什么这么排」看得见
+        val okN = list.count { rank(it) == 0 }
+        val midN = list.count { rank(it) == 1 }
+        val badN = list.count { rank(it) == 2 }
         val sb = StringBuilder()
         sb.append(PkgRepo.permLabel(this, perm)).append('\n')
         sb.append(perm.removePrefix("android.permission."))
         sb.append(" · ").append(list.size).append(" 个应用申请")
-        if (grantedN > 0) sb.append("，").append(grantedN).append(" 个已允许")
-        if (askN > 0) sb.append("，").append(askN).append(" 个待询问")
+        if (okN > 0) sb.append("，").append(okN).append(" 个已允许")
+        if (midN > 0) sb.append("，").append(midN).append(" 个待询问/仅前台")
+        if (badN > 0) sb.append("，").append(badN).append(" 个已忽略或拒绝")
 
         val hints = ArrayList<String>()
+        hints.add("已允许排最上面")
         if (canPerm) hints.add("点一行可设允许 / 撤销 / 每次询问")
         if (op.isNotEmpty()) hints.add("也能设忽略 / 仅前台")
         if (list.isNotEmpty()) hints.add("长按可多选")
-        if (hints.isNotEmpty()) sb.append('\n').append(hints.joinToString(" · "))
+        sb.append('\n').append(hints.joinToString(" · "))
 
         if (selectMode) sb.append('\n').append("已选 ").append(selected.size).append(" 个")
         b.tvHead.text = sb.toString()
@@ -203,7 +219,16 @@ class PermDetailActivity : Activity() {
                 )
             )
         } else {
+            // 分档加标题，让「已允许在最上面」这件事直接看得见，
+            // 不用靠猜每一行为什么排在这里
+            var curRank = -1
             for (r in list) {
+                val rk = rank(r)
+                if (rk != curRank) {
+                    curRank = rk
+                    out.add(ListItem(title = tierTitle(rk), header = true))
+                }
+
                 val sub = StringBuilder(r.pkg)
                 if (r.system) sub.append(" · 系统应用")
 
@@ -228,6 +253,13 @@ class PermDetailActivity : Activity() {
         adapter.submit(out)
         b.btnAction.text =
             if (selectMode) "设置选中的 ${selected.size} 个" else "全选"
+    }
+
+    /** 分档标题。数量和上面的统计一致 */
+    private fun tierTitle(rk: Int): String = when (rk) {
+        0 -> "已允许（${rows.count { rank(it) == 0 }}）"
+        1 -> "待询问 / 仅前台（${rows.count { rank(it) == 1 }}）"
+        else -> "已忽略 / 已拒绝 / 未设置（${rows.count { rank(it) == 2 }}）"
     }
 
     /** 徽标显示「实际生效的状态」，appop 优先于权限授予状态 */

@@ -400,29 +400,17 @@ class MainActivity : Activity() {
      */
     private fun renderNewPerms() {
         val rules = Store.rules(this)
-        val counts = permCounts()
         val out = ArrayList<ListItem>()
 
-        // 排序与「按权限」页完全一致：已允许的最上面，其次有人申请但没给，
-        // 最后没人申请；同一档按拼音。为了让这个顺序看得懂，
-        // 副标题里把「N 个已允许 / N 个申请」也带上 —— 否则按一个没显示的条件排序，
-        // 看起来还是乱的。
-        val groups = LinkedHashMap<String, ArrayList<Pair<Int, ListItem>>>()
+        val groups = LinkedHashMap<String, ArrayList<ListItem>>()
         for (opt in permOptions()) {
             if (!manageable(opt.name)) continue
             val op = Catalog.permToOp[opt.name] ?: ""
-            val n = counts.granted[opt.name] ?: 0
-            val decl = counts.declared[opt.name] ?: 0
             val (badge, color) = newPermBadge(rules, opt.name, op)
-
-            val sub = StringBuilder(opt.name.removePrefix("android.permission."))
-            if (n > 0) sub.append(" · $n 个已允许")
-            else if (decl > 0) sub.append(" · $decl 个申请")
-
             groups.getOrPut(opt.group) { ArrayList() }.add(
-                permRank(n, decl) to ListItem(
+                ListItem(
                     title = opt.label,
-                    sub = sub.toString(),
+                    sub = opt.name.removePrefix("android.permission."),
                     badge = badge,
                     badgeColor = color,
                     payload = RuleTarget(opt.name, op, opt.label)
@@ -431,7 +419,9 @@ class MainActivity : Activity() {
         }
         for ((g, items) in groups) {
             out.add(ListItem(title = g, header = true))
-            out.addAll(sortInGroup(items))
+            out.addAll(
+                items.sortedWith(Comparator<ListItem> { a, b -> Catalog.zhCompare(a.title, b.title) })
+            )
         }
 
         // 只有 appop、没有对应权限的那些（剪贴板、后台运行…）也得列出来，
