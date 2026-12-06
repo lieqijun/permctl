@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">权限台</string>
+    <string name="title_app_detail">应用详情</string>
+    <string name="title_perm_detail">权限详情</string>
+</resources>

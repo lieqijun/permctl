@@ -1,0 +1,364 @@
+package com.lieqijun.permctl
+
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.nio.charset.StandardCharsets
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
+
+/**
+ * root 命令执行器（从 GcmWatch 移植，去掉了 mount namespace 那层包装）。
+ *
+ * 这里跑的都是 `pm` / `cmd appops` 这类 binder 调用，跟文件系统命名空间无关，
+ * 所以不需要 nsenter —— 少一次探测、少一层 shell 嵌套，命令更短、出错面更小。
+ *
+ * 两条路：
+ *  1) 常驻会话（首选）：开一个常驻 root shell，命令写进 stdin，用哨兵行取回退出码。
+ *     批量改几十个应用的权限时，单条命令的成本从「一次进程创建」降到「一次管道写入」。
+ *  2) 一次性 su（兜底）：会话建不起来或中途废掉时，fork `su -c` 跑完即走。
+ *
+ * 会话一旦异常（su 被收回、shell 退出、命令超时）立刻作废，后续全部退回一次性 su，
+ * 不会因为优化把功能搞坏。
+ */
+object RootShell {
+
+    /** su 二进制不存在 */
+    const val EXIT_NO_BINARY = -2
+
+    /** 命令超时 */
+    const val EXIT_TIMEOUT = -1
+
+    /** su 的常见位置；Magisk / KernelSU / APatch / 系统自带 */
+    private val SU_CANDIDATES = arrayOf(
+        "su",
+        "/system/bin/su",
+        "/debug_ramdisk/su",
+        "/system/xbin/su",
+        "/sbin/su",
+        "/data/adb/magisk/su",
+        "/data/adb/ap/bin/su",
+        "/data/adb/ksu/bin/su"
+    )
+
+    /** 首次授权要等用户在弹窗里点「允许」，所以不能太短 */
+    private const val TIMEOUT_SEC = 40L
+
+    /** 会话里跑的都是毫秒到秒级命令，超时说明 shell 已经废了 */
+    private const val SESSION_TIMEOUT_SEC = 25L
+
+    private val LF = byteArrayOf('\n'.code.toByte())
+
+    /** 哨兵前缀：带随机量，命令输出几乎不可能撞上 */
+    private val MARK = "@@PMCTL" + Long.toHexString(System.nanoTime()) + "@@"
+
+    class Result(code: Int, out: ByteArray?, err: String?) {
+        val code: Int = code
+        val out: ByteArray = out ?: ByteArray(0)
+        val err: String = err ?: ""
+        val ok: Boolean get() = code == 0
+        fun text(): String = String(out, StandardCharsets.UTF_8)
+    }
+
+    // ---------------- 对外入口 ----------------
+
+    /** 执行一条 root 命令。会话可用走会话，否则走一次性 su。 */
+    fun run(cmd: String): Result {
+        val s = session()
+        if (s != null) {
+            val r = s.exec(cmd)
+            if (r != null) return r
+            // 会话在这一刻废了：作废它，下面用一次性 su 把这条命令重跑一遍
+            dropSession()
+        }
+        return execRaw(cmd)
+    }
+
+    /** 快速判断 root 是否可用 */
+    fun available(): Boolean {
+        val r = run("id")
+        return r.ok && r.text().contains("uid=0")
+    }
+
+    /** 诊断用：当前走的是常驻会话还是一次性 su */
+    fun mode(): String = if (session() != null) "常驻 shell" else "一次性 su"
+
+    // ---------------- 一次性 su ----------------
+
+    private fun execRaw(cmd: String): Result {
+        var last: Result? = null
+        for (bin in SU_CANDIDATES) {
+            val r = runOnce(bin, cmd)
+            if (r.code != EXIT_NO_BINARY) return r
+            last = r
+        }
+        // 所有绝对路径都 exec 失败：可能是本进程的 PATH 里看不到 su（Magisk 的 DenyList 会这样）。
+        // 再借 sh 找一次，sh 有自己的 PATH。
+        val viaSh = runOnce("/system/bin/sh", "su -c " + sq(cmd))
+        if (viaSh.code != EXIT_NO_BINARY && viaSh.code != 127) return viaSh
+        return last ?: Result(EXIT_NO_BINARY, ByteArray(0), "su not found")
+    }
+
+    /** 单引号包裹，内部单引号按 shell 规则转义 */
+    private fun sq(s: String): String = "'" + s.replace("'", "'\\''") + "'"
+
+    private fun runOnce(binary: String, cmd: String): Result {
+        var proc: Process? = null
+        try {
+            val pb = ProcessBuilder(binary, "-c", cmd)
+            pb.redirectErrorStream(false)
+            val p = pb.start()
+            proc = p
+
+            // 两个流都必须各自起线程抽干：
+            // 如果在调用线程里 drain stdout，进程一旦卡住这里就永远阻塞，
+            // 下面的 waitFor(TIMEOUT) 根本没机会执行 —— 超时形同虚设。
+            val errBuf = ByteArrayOutputStream()
+            val outBuf = ByteArrayOutputStream()
+            val errThread = Thread { drain(p.errorStream, errBuf) }
+            errThread.isDaemon = true
+            errThread.start()
+            val outThread = Thread { drain(p.inputStream, outBuf) }
+            outThread.isDaemon = true
+            outThread.start()
+
+            if (!p.waitFor(TIMEOUT_SEC, TimeUnit.SECONDS)) {
+                try { p.destroy() } catch (_: Throwable) { }
+                return Result(EXIT_TIMEOUT, outBuf.toByteArray(), "timeout")
+            }
+            joinQuietly(outThread, 1500)
+            joinQuietly(errThread, 1500)
+            return Result(
+                p.exitValue(),
+                outBuf.toByteArray(),
+                String(errBuf.toByteArray(), StandardCharsets.UTF_8)
+            )
+        } catch (e: IOException) {
+            return Result(EXIT_NO_BINARY, ByteArray(0), e.toString())
+        } catch (t: Throwable) {
+            return Result(-1, ByteArray(0), t.toString())
+        } finally {
+            try { proc?.destroy() } catch (_: Throwable) { }
+        }
+    }
+
+    private fun joinQuietly(t: Thread, ms: Long) {
+        try {
+            t.join(ms)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+    }
+
+    private fun drain(input: InputStream, out: ByteArrayOutputStream) {
+        val buf = ByteArray(8192)
+        try {
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                out.write(buf, 0, n)
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    // ---------------- 常驻会话 ----------------
+
+    /** 会话建不起来过就不再重试，避免每条命令都白等一次授权超时 */
+    @Volatile
+    private var sessionBroken = false
+
+    @Volatile
+    private var session: Session? = null
+
+    private val SESSION_LOCK = Any()
+
+    private fun session(): Session? {
+        if (sessionBroken) return null
+        val cur = session
+        if (cur != null && !cur.dead) return cur
+        synchronized(SESSION_LOCK) {
+            if (sessionBroken) return null
+            val again = session
+            if (again != null && !again.dead) return again
+            val fresh = openSession()
+            if (fresh == null) {
+                sessionBroken = true
+                return null
+            }
+            session = fresh
+            return fresh
+        }
+    }
+
+    private fun dropSession() {
+        synchronized(SESSION_LOCK) {
+            session?.kill()
+            session = null
+        }
+    }
+
+    /** 建会话：用 `id` 探一次，既验证 su 真的给了 uid=0，也验证 shell 读不读 stdin */
+    private fun openSession(): Session? {
+        for (bin in SU_CANDIDATES) {
+            val s = startSession(bin) ?: continue
+            val probe = s.exec("id")
+            if (probe != null && probe.ok && probe.text().contains("uid=0")) return s
+            s.kill()
+        }
+        return null
+    }
+
+    private fun startSession(bin: String): Session? {
+        return try {
+            val pb = ProcessBuilder(bin, "-c", "/system/bin/sh")
+            pb.redirectErrorStream(false)
+            val s = Session(pb.start())
+            s.start()
+            s
+        } catch (_: IOException) {
+            null
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /** 常驻 root shell：一条命令 = 往 stdin 写一行 + 等哨兵行 */
+    private class Session(private val process: Process) {
+
+        private val lock = ReentrantLock()
+        private val cond = lock.newCondition()
+        private val out = ByteArrayOutputStream()
+
+        @Volatile
+        var dead = false
+            private set
+
+        private var seq = 0L
+
+        fun start() {
+            val reader = Thread({
+                val buf = ByteArray(8192)
+                try {
+                    val input = process.inputStream
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        lock.withLock {
+                            out.write(buf, 0, n)
+                            cond.signalAll()
+                        }
+                    }
+                } catch (_: Throwable) {
+                } finally {
+                    lock.withLock {
+                        dead = true
+                        cond.signalAll()
+                    }
+                }
+            }, "permctl-root-reader")
+            reader.isDaemon = true
+            reader.start()
+
+            // stderr 单独抽干：不抽会把 shell 的 stderr 缓冲写满，进程就卡住了
+            val err = Thread({
+                drain(process.errorStream, ByteArrayOutputStream())
+            }, "permctl-root-err")
+            err.isDaemon = true
+            err.start()
+        }
+
+        /** 返回 null 表示会话已废，调用方应退回一次性 su */
+        fun exec(cmd: String): Result? = lock.withLock {
+            if (dead) return null
+            val mark = MARK + (++seq) + "@@"
+
+            try {
+                val os: OutputStream = process.outputStream
+                // 命令 + 一行哨兵。printf 前的 \n 保证哨兵独占一行，
+                // 即使上一条命令的输出没有换行结尾也不会粘在一起。
+                os.write(
+                    (cmd + "\nprintf '\\n" + mark + " %s\\n' \"$?\"\n")
+                        .toByteArray(StandardCharsets.UTF_8)
+                )
+                os.flush()
+            } catch (_: Throwable) {
+                kill()
+                return null
+            }
+
+            val head = ("\n" + mark).toByteArray(StandardCharsets.UTF_8)
+            val deadline = System.currentTimeMillis() + SESSION_TIMEOUT_SEC * 1000L
+            while (true) {
+                if (dead) return null
+                val buf = out.toByteArray()
+                val at = indexOf(buf, head, 0)
+                if (at >= 0) {
+                    val tail = indexOf(buf, LF, at + head.size)
+                    if (tail >= 0) {
+                        val code = parseInt(
+                            String(buf, at + head.size, tail - at - head.size, StandardCharsets.UTF_8)
+                        )
+                        val data = ByteArray(at)
+                        System.arraycopy(buf, 0, data, 0, at)
+                        out.reset()
+                        out.write(buf, tail + 1, buf.size - tail - 1)
+                        return Result(code, data, "")
+                    }
+                }
+                val left = deadline - System.currentTimeMillis()
+                if (left <= 0) {
+                    // 命令卡住了：会话已经被污染，直接作废
+                    kill()
+                    return Result(EXIT_TIMEOUT, ByteArray(0), "timeout")
+                }
+                try {
+                    cond.await(minOf(left, 250L), TimeUnit.MILLISECONDS)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    kill()
+                    return null
+                }
+            }
+            null
+        }
+
+        fun kill() {
+            dead = true
+            try { process.destroy() } catch (_: Throwable) { }
+            lock.withLock { cond.signalAll() }
+        }
+    }
+
+    // ---------------- 工具 ----------------
+
+    private fun parseInt(s: String?): Int {
+        val t = s?.trim() ?: return 0
+        if (t.isEmpty()) return 0
+        return try { t.toInt() } catch (_: NumberFormatException) { -1 }
+    }
+
+    private fun indexOf(hay: ByteArray, needle: ByteArray, from: Int): Int {
+        if (needle.isEmpty() || hay.size < needle.size) return -1
+        val last = hay.size - needle.size
+        var i = if (from < 0) 0 else from
+        while (i <= last) {
+            if (hay[i] == needle[0]) {
+                var hit = true
+                var j = 1
+                while (j < needle.size) {
+                    if (hay[i + j] != needle[j]) {
+                        hit = false
+                        break
+                    }
+                    j++
+                }
+                if (hit) return i
+            }
+            i++
+        }
+        return -1
+    }
+}

@@ -1,0 +1,5 @@
+// AGP 9.5 是目前把 compileSdk 上限提到 API 37 的稳定分支（AGP 9.0 只到 36.1）。
+// 从 AGP 9.0 起 Kotlin 支持内置，不再需要 org.jetbrains.kotlin.android 插件。
+plugins {
+    id 'com.android.application' version '9.5.0' apply false
+}

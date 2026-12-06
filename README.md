@@ -1,0 +1,85 @@
+# 权限台 permctl
+
+自用 Android 权限管理工具。LineageOS 自带的权限管理器只覆盖「运行时权限」，
+管不到 AppOps（剪贴板读取、后台运行、开机自启、悬浮窗…），也没有「新装应用按默认规则收紧」。
+这个 app 补这两块。
+
+- **只走 root**，不需要 Shizuku / ADB
+- **零常驻、零通知**：没有前台服务、没有定时任务、没有开机自启
+- **全中文**：权限名和 AppOps 名都按中文目录显示
+- 不上架任何应用商店
+
+## 三个页签
+
+**按应用** — 列出全部已装应用，右侧徽标是「几项敏感权限」。点进去看该应用的全部运行时权限 +
+AppOps，逐项改。长按应用可加入白名单（白名单里的应用永远不被新装规则处理）。
+
+**按权限** — 按分组列出权限目录里的每一项，显示「几个应用持有」。点进去看持有者，可单个撤或全部撤。
+
+**新装默认** — 规则列表。新增规则时选一个权限（撤销）或一个 AppOps（忽略 / 拒绝 / 仅前台），
+之后新装的应用会自动按规则收紧。
+
+## 新装规则怎么生效
+
+两条路，互为兜底：
+
+1. `PACKAGE_ADDED` 广播（豁免隐式广播限制，manifest 注册就能收到）
+2. 每次打开 app 时回补扫描，补上被强制停止期间漏掉的
+
+四条必须守住的约束，代码里都实现了：
+
+- **只收紧，不授权**。规则动作只有 revoke / ignore / deny / foreground，没有 grant。
+  规则写错最坏是某个应用缺权限，而不是一批应用被静默授权。
+- **跳过更新**。`EXTRA_REPLACING=true` 直接返回，否则每次应用更新都会把用户手动给的权限撤一遍。
+- **每个包只自动套一次**。记在 `known` 里，之后用户手动改的不再被覆盖。
+- **首次启动不套用**。第一次运行只把当时的包名记成基线，规则从下一个新装开始生效。
+
+「应用到已装应用」是手动触发的，会先试算并列出将改动的项，确认后才执行。
+
+## 实现要点
+
+- **取数只走三条命令**：`dumpsys package`（全量一次，解析后缓存）、
+  `cmd appops get <pkg>`（单应用）、`pm list` / PackageManager（应用清单）。
+  绝不「每个应用跑一次 su」—— 200 个包就是 200 次进程创建，界面直接废掉。
+- **写后重读**。`pm` 命令失败时经常仍返回 0，所以每次改完都重新 `dumpsys` / `appops get`
+  读一遍真相再刷新界面，不靠返回码判断。
+- **常驻 root shell**（移植自 GcmWatch）：命令写进 shell 的 stdin，用哨兵行取回退出码。
+  批量改几十项时，单条成本从「一次进程创建」降到「一次管道写入」。会话异常自动退回一次性 su。
+- **纯 framework，无 AndroidX**，APK 几百 KB。
+
+## 已知边界
+
+- 目录里没有的权限 / AppOps 不显示。宁可少显示，也不显示错的。
+- `dumpsys` / `appops` 都是文本输出，跨版本格式可能变。解析失败时显示「未知」而不是猜。
+- `targetSdk` 停在 34：35 起会强制边到边，界面要额外处理 insets，这个工具不吃新行为，先不折腾。
+- 撤销运行时权限会立刻杀掉目标应用进程，这是系统行为，不是这个 app 干的。
+
+## 构建
+
+CI 全自动（`.github/workflows/build.yml`）：
+
+- AGP 9.5.0 + Gradle 9.6.0 + JDK 17 + compileSdk 37（Android 17）
+- 签名库从私有仓库 `lieqijun/keystore` 拉 `app.p12`，别名用 `keytool` 自动探测
+- 密码优先取 `KEYSTORE_PASSWORD` secret，没有就读 keystore 仓库里的 `KEYSTORE_PASSWORD` 文件
+- 签名后 `apksigner verify --print-certs` 校验，再删掉签名库
+- push 到 `main` 出测试包（artifact），打 `v*` tag 出 Release
+
+`versionCode` 用 `major*1000000 + minor*1000 + patch`，不用 `GITHUB_RUN_NUMBER`
+（那个会随仓库重建归零，导致无法覆盖升级）。非 tag 构建固定 `1.0.0-dev / 1000000`。
+
+## 目录
+
+```
+app/src/main/java/com/lieqijun/permctl/
+    MainActivity.kt          四个页签：按应用 / 按权限 / 新装默认 / 日志
+    AppDetailActivity.kt     单个应用的权限与 AppOps
+    PermDetailActivity.kt    单个权限的持有者
+    RootShell.kt             常驻 root shell + 一次性 su 兜底
+    Shell.kt                 pm grant/revoke、cmd appops set
+    PkgRepo.kt               dumpsys / appops 解析
+    Policy.kt                新装规则引擎
+    Store.kt                 规则、日志、已知包名、白名单
+    Catalog.kt               权限与 AppOps 的中文目录
+    InstallReceiver.kt       PACKAGE_ADDED
+    RowAdapter.kt            所有列表共用的适配器
+```
