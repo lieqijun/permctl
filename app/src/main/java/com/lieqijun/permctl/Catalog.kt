@@ -85,6 +85,7 @@ object Catalog {
 系统与特殊|RECEIVE_BOOT_COMPLETED|开机自启
 系统与特殊|INTERNET|访问网络
 系统与特殊|ACCESS_NETWORK_STATE|读取网络状态
+网络与 Wi-Fi|ACCESS_LOCAL_NETWORK|访问本地网络设备
 网络与 Wi-Fi|ACCESS_WIFI_STATE|读取 Wi-Fi 状态
 网络与 Wi-Fi|CHANGE_WIFI_STATE|修改 Wi-Fi 状态
 网络与 Wi-Fi|CHANGE_WIFI_MULTICAST_STATE|接收 Wi-Fi 组播
@@ -350,6 +351,7 @@ object Catalog {
 蓝牙与网络|NEARBY_WIFI_DEVICES|附近 Wi-Fi 设备
 蓝牙与网络|WIFI_SCAN|Wi-Fi 扫描
 蓝牙与网络|ACTIVATE_VPN|激活 VPN
+蓝牙与网络|ACCESS_LOCAL_NETWORK|访问本地网络设备
 其他|AUTO_REVOKE_PERMISSIONS|自动撤销权限
 """.trimIndent()
 
@@ -434,7 +436,11 @@ object Catalog {
         "START_FOREGROUND" to PREFIX + "FOREGROUND_SERVICE",
         "WRITE_SETTINGS" to PREFIX + "WRITE_SETTINGS",
         "MANAGE_EXTERNAL_STORAGE" to PREFIX + "MANAGE_EXTERNAL_STORAGE",
-        "SCHEDULE_EXACT_ALARM" to PREFIX + "SCHEDULE_EXACT_ALARM"
+        "SCHEDULE_EXACT_ALARM" to PREFIX + "SCHEDULE_EXACT_ALARM",
+        // Android 16 起的「本地网络保护」：默认拒绝，只有拿到这个权限的应用
+        // 才能访问局域网里的设备。权限本身是 dangerous，但真正生效的是这条 appop，
+        // 所以要两边都映射上 —— 否则「忽略 / 拒绝 / 仅前台」这几个模式给不出来。
+        "ACCESS_LOCAL_NETWORK" to PREFIX + "ACCESS_LOCAL_NETWORK"
     )
 
     /**

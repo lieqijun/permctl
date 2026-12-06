@@ -94,24 +94,11 @@ class MainActivity : Activity() {
         }
 
         b.lvRules.setOnItemClickListener { _, _, pos, _ ->
-            val rule = (ruleAdapter.getItem(pos) as ListItem).payload as? Rule
-            if (rule != null) toggleRule(rule)
+            val t = (ruleAdapter.getItem(pos) as ListItem).payload as? RuleTarget
+            if (t != null) askNewPermAction(t)
         }
-        b.lvRules.setOnItemLongClickListener { _, _, pos, _ ->
-            val rule = (ruleAdapter.getItem(pos) as ListItem).payload as? Rule
-            if (rule != null) {
-                confirmDeleteRule(rule)
-                true
-            } else {
-                false
-            }
-        }
-
-        b.btnAddRule.setOnClickListener { pickRuleKind() }
-        b.btnApplyAll.setOnClickListener { previewApplyAll() }
 
         selectTab(0)
-        renderRules()
         boot()
     }
 
@@ -188,6 +175,8 @@ class MainActivity : Activity() {
                 counts = c
                 renderApps()
                 renderPerms()
+                // 「新装权限」页正在看的话也跟着刷一遍：读完之后「能不能改」才是系统清单说了算
+                if (b.page2.visibility == View.VISIBLE) renderNewPerms()
                 b.tvStat.text = "${list.size} 个应用"
             }
 
@@ -278,6 +267,13 @@ class MainActivity : Activity() {
     private class PermOption(val name: String, val label: String, val group: String)
 
     /**
+     * 「新装权限」页的一行：一个权限 + 它对应的 appop。
+     *
+     * 只有 appop、没有对应权限的那些（剪贴板、后台运行）perm 为空，op 有值。
+     */
+    private class RuleTarget(val perm: String, val op: String, val label: String)
+
+    /**
      * 全部权限：目录收录的 + 已装应用实际申请过但目录没收录的。
      *
      * Android 自带的权限两百多个，[Catalog] 只是手挑的常用子集。
@@ -290,6 +286,16 @@ class MainActivity : Activity() {
             // 目录没收录的也要有中文名：先问系统自带的翻译，实在没有才退回常量名
             out.add(PermOption(name, PkgRepo.permLabel(this, name), "目录未收录"))
         }
+        // 分组顺序沿用目录（位置 → 相机 → …），组内按中文名拼音。
+        // 排序放在这里而不是各页面各排一遍：「按权限」「新装权限」用的是同一份数据，
+        // 顺序必须一致，否则同一个权限在两个页面上位置不一样。
+        val groupOrder = HashMap<String, Int>()
+        Catalog.permGroups.forEachIndexed { i, g -> groupOrder[g] = i }
+        groupOrder["目录未收录"] = Catalog.permGroups.size
+        out.sortWith(
+            compareBy<PermOption> { groupOrder[it.group] ?: 9999 }
+                .thenComparator { a, b -> Catalog.zhCompare(a.label, b.label) }
+        )
         return out
     }
 
@@ -369,33 +375,82 @@ class MainActivity : Activity() {
         permAdapter.submit(out)
     }
 
-    private fun renderRules() {
-        val list = Store.rules(this)
+    /**
+     * 「新装权限」页：把所有管得动的权限摊成一张表，每行显示「新装应用时」的动作，
+     * 默认全是「不修改」。
+     *
+     * 以前这一页是「规则列表 + 新增规则按钮」：空表看不出能设什么，得先点按钮、
+     * 再在两层的弹窗里挑，挑完才看得到自己设了啥。摊开之后一眼就能扫。
+     */
+    private fun renderNewPerms() {
+        val rules = Store.rules(this)
         val out = ArrayList<ListItem>()
-        if (list.isEmpty()) {
-            out.add(
+
+        val groups = LinkedHashMap<String, ArrayList<ListItem>>()
+        for (opt in permOptions()) {
+            if (!manageable(opt.name)) continue
+            val op = Catalog.permToOp[opt.name] ?: ""
+            val (badge, color) = newPermBadge(rules, opt.name, op)
+            groups.getOrPut(opt.group) { ArrayList() }.add(
                 ListItem(
-                    title = "还没有规则",
-                    sub = "点下面「新增规则」挑一个权限或 AppOps，之后新装的应用会自动按规则收紧"
+                    title = opt.label,
+                    sub = opt.name.removePrefix("android.permission."),
+                    badge = badge,
+                    badgeColor = color,
+                    payload = RuleTarget(opt.name, op, opt.label)
                 )
             )
-        } else {
-            for (r in list) {
+        }
+        for ((g, items) in groups) {
+            out.add(ListItem(title = g, header = true))
+            out.addAll(
+                items.sortedWith(Comparator<ListItem> { a, b -> Catalog.zhCompare(a.title, b.title) })
+            )
+        }
+
+        // 只有 appop、没有对应权限的那些（剪贴板、后台运行…）也得列出来，
+        // 否则这类规则既设不了，以前设过的也看不见、删不掉。
+        val opOnly = LinkedHashSet<String>()
+        for (o in Catalog.commonOps) if (!Catalog.opPermHint.containsKey(o)) opOnly.add(o)
+        for (r in rules) {
+            if (r.kind == KIND_OP && !Catalog.opPermHint.containsKey(r.key)) opOnly.add(r.key)
+        }
+        if (opOnly.isNotEmpty()) {
+            out.add(ListItem(title = "仅 AppOps（没有对应的权限）", header = true))
+            for (op in opOnly.sortedBy { Catalog.opOrder[it] ?: 9999 }) {
+                val (badge, color) = newPermBadge(rules, "", op)
                 out.add(
                     ListItem(
-                        title = r.label,
-                        sub = "${r.targetText()} · 新装时${r.actionText()} · ${r.key.removePrefix("android.permission.")}",
-                        badge = if (r.enabled) "已启用" else "已停用",
-                        badgeColor = if (r.enabled) getColor(R.color.ok) else getColor(R.color.neutral),
-                        payload = r
+                        title = Catalog.opLabel(op),
+                        sub = op,
+                        badge = badge,
+                        badgeColor = color,
+                        payload = RuleTarget("", op, Catalog.opLabel(op))
                     )
                 )
             }
         }
+
         ruleAdapter.submit(out)
-        b.tvRuleHint.text = "规则只做「收紧」：撤销权限或忽略 AppOps，不会自动授权。" +
-            "点一行启用/停用，长按删除。每个新装应用只自动套用一次，之后你手动改的不再被覆盖。" +
-            "注意：权限规则只对运行时权限真正生效，普通权限和签名权限 pm 改不动。"
+        val n = rules.count { it.enabled }
+        b.tvRuleHint.text = "新装应用时的默认动作，默认全部「不修改」；点一行可改成撤销 / 忽略 / 拒绝 / 仅前台。" +
+            "规则只做收紧，不会自动授权；每个新装应用只自动套一次，之后你手动改的不再被覆盖。" +
+            (if (n == 0) "" else "当前启用了 $n 条。")
+    }
+
+    /** 新装动作 → (徽标文案, 颜色)。没有任何规则就是「不修改」 */
+    private fun newPermBadge(rules: List<Rule>, perm: String, op: String): Pair<String, Int> {
+        val parts = ArrayList<String>()
+        if (perm.isNotEmpty()) {
+            val p = rules.firstOrNull { it.kind == KIND_PERM && it.key == perm && it.enabled }
+            if (p != null) parts.add("撤销")
+        }
+        if (op.isNotEmpty()) {
+            val o = rules.firstOrNull { it.kind == KIND_OP && it.key == op && it.enabled }
+            if (o != null) parts.add(Catalog.opStateText(o.action))
+        }
+        return if (parts.isEmpty()) "不修改" to getColor(R.color.neutral)
+        else parts.joinToString("·") to getColor(R.color.ok)
     }
 
     private fun selectTab(n: Int) {
@@ -411,7 +466,7 @@ class MainActivity : Activity() {
 
         when (n) {
             1 -> renderPerms()
-            2 -> renderRules()
+            2 -> renderNewPerms()
         }
     }
 
@@ -435,171 +490,56 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun toggleRule(rule: Rule) {
-        val list = Store.rules(this)
-        val idx = list.indexOfFirst { it.kind == rule.kind && it.key == rule.key }
-        if (idx < 0) return
-        list[idx].enabled = !list[idx].enabled
-        Store.saveRules(this, list)
-        renderRules()
-    }
+    private fun askNewPermAction(t: RuleTarget) {
+        val canPerm = t.perm.isNotEmpty() && PkgRepo.changeable(this, t.perm)
+        val labels = ArrayList<String>()
+        val keys = ArrayList<String>()
 
-    private fun confirmDeleteRule(rule: Rule) {
-        AlertDialog.Builder(this)
-            .setTitle("删除规则")
-            .setMessage("删除「${rule.label}」的新装默认规则？")
-            .setPositiveButton("删除") { _, _ ->
-                val list = Store.rules(this)
-                list.removeAll { it.kind == rule.kind && it.key == rule.key }
-                Store.saveRules(this, list)
-                renderRules()
-            }
-            .setNegativeButton("取消", null)
-            .show()
-    }
-
-    private fun pickRuleKind() {
-        AlertDialog.Builder(this)
-            .setTitle("新增规则")
-            .setItems(arrayOf("运行时权限（撤销）", "AppOps（忽略 / 拒绝 / 仅前台）")) { _, which ->
-                if (which == 0) pickPerm() else pickOp()
-            }
-            .setNegativeButton("取消", null)
-            .show()
-    }
-
-    private fun pickPerm() {
-        // 全部权限都列出来（含目录没收录的），不按「能不能改」过滤
-        val options = permOptions()
-        val labels = options.map { "${it.group} · ${it.label}" }.toTypedArray()
-        AlertDialog.Builder(this)
-            .setTitle("选择权限（共 ${options.size} 项）")
-            .setItems(labels) { _, i ->
-                val p = options[i]
-                chooseAction(KIND_PERM, p.name, p.label)
-            }
-            .setNegativeButton("取消", null)
-            .show()
-    }
-
-    private fun pickOp() {
-        val labels = Catalog.ops.map { "${it.group} · ${it.label}" }.toTypedArray()
-        AlertDialog.Builder(this)
-            .setTitle("选择 AppOps")
-            .setItems(labels) { _, i ->
-                val o = Catalog.ops[i]
-                chooseAction(KIND_OP, o.name, o.label)
-            }
-            .setNegativeButton("取消", null)
-            .show()
-    }
-
-    private fun chooseAction(kind: Int, key: String, label: String) {
-        val actions: Array<String>
-        val modes: List<String>
-        if (kind == KIND_PERM) {
-            actions = arrayOf("撤销（拒绝）")
-            modes = listOf("revoke")
-        } else {
-            actions = arrayOf("忽略（拒绝但不报错）", "拒绝（报错给应用）", "仅前台允许")
-            modes = listOf("ignore", "deny", "foreground")
+        labels.add("不修改（保持应用自己的申请）")
+        keys.add("")
+        if (canPerm) {
+            labels.add("撤销权限（新装时直接拒绝）")
+            keys.add("revoke")
         }
-        AlertDialog.Builder(this)
-            .setTitle("$label：新装应用时")
-            .setItems(actions) { _, w ->
-                val list = Store.rules(this)
-                if (list.any { it.kind == kind && it.key == key }) {
-                    toast("这条规则已经有了")
-                    return@setItems
-                }
-                list.add(Rule(kind, key, label, modes[w], true))
-                Store.saveRules(this, list)
-                renderRules()
-            }
-            .setNegativeButton("取消", null)
-            .show()
-    }
-
-    /** 先试算再执行：一条命令都不跑，只列出会改什么 */
-    private fun previewApplyAll() {
-        val rules = Store.rules(this).filter { it.enabled }
-        if (rules.isEmpty()) {
-            toast("先加一条规则")
+        if (t.op.isNotEmpty()) {
+            labels.add("忽略（拒绝但不报错）")
+            keys.add("ignore")
+            labels.add("拒绝（报错给应用）")
+            keys.add("deny")
+            labels.add("仅前台允许")
+            keys.add("foreground")
+        }
+        if (keys.size == 1) {
+            toast("「${t.label}」既不是运行时权限，也没有可用的 AppOps，改不动")
             return
         }
-        toast("正在试算…")
-        io.execute {
-            val wl = Store.whitelist(this)
-            val targets = PkgRepo.apps(this).filter {
-                !it.system && it.pkg != packageName && !wl.contains(it.pkg)
-            }
-            // 用已有的全量快照代替「每个应用各跑一次 dumpsys package」，
-            // 否则 200 个应用要等好几分钟
-            val snap = PkgRepo.snapshotAll()
-            val decl = PkgRepo.declaredAll(this)
-            val changes = ArrayList<Policy.Change>()
-            for (a in targets) {
-                changes.addAll(
-                    Policy.apply(
-                        this, a.pkg, rules, dryRun = true,
-                        declaredOverride = if (decl.isEmpty()) null else (decl[a.pkg]?.toSet() ?: emptySet()),
-                        permStateOverride = snap[a.pkg]
-                    )
-                )
-            }
-            ui.post {
-                if (changes.isEmpty()) {
-                    toast("没有需要改的项")
-                    return@post
-                }
-                val head = changes.take(10).joinToString("\n") {
-                    "${it.pkg}\n    ${it.target}  ${it.from} → ${it.to}"
-                }
-                val more = if (changes.size > 10) "\n… 还有 ${changes.size - 10} 项" else ""
-                AlertDialog.Builder(this)
-                    .setTitle("将修改 ${changes.size} 项，涉及 ${changes.map { it.pkg }.distinct().size} 个应用")
-                    .setMessage(head + more)
-                    .setPositiveButton("执行") { _, _ -> doApplyAll(rules) }
-                    .setNegativeButton("取消", null)
-                    .show()
-            }
-        }
+
+        AlertDialog.Builder(this)
+            .setTitle("${t.label}：新装应用时")
+            .setItems(labels.toTypedArray()) { _, which -> setNewPermRule(t, keys[which]) }
+            .setNegativeButton("取消", null)
+            .show()
     }
 
-    private fun doApplyAll(rules: List<Rule>) {
-        toast("正在执行…")
-        io.execute {
-            val wl = Store.whitelist(this)
-            val targets = PkgRepo.apps(this).filter {
-                !it.system && it.pkg != packageName && !wl.contains(it.pkg)
-            }
-            val known = Store.known(this)
-            val snap = PkgRepo.snapshotAll()
-            val decl = PkgRepo.declaredAll(this)
-            var ok = 0
-            var fail = 0
-            for (a in targets) {
-                val changes = try {
-                    Policy.apply(
-                        this, a.pkg, rules, dryRun = false,
-                        declaredOverride = if (decl.isEmpty()) null else (decl[a.pkg]?.toSet() ?: emptySet()),
-                        permStateOverride = snap[a.pkg]
-                    )
-                } catch (_: Throwable) {
-                    emptyList<Policy.Change>()
-                }
-                for (c in changes) {
-                    if (c.applied) ok++ else fail++
-                }
-                known.add(a.pkg)
-            }
-            Store.saveKnown(this, known)
-            ui.post {
-                toast("完成：成功 $ok 项，失败 $fail 项")
-                PkgRepo.invalidate()
-                refresh(force = true)
-            }
+    /**
+     * 一个权限只保留一条新装动作。
+     *
+     * 先把它名下的权限规则和 appop 规则都删掉再按选择重建 —— 否则「撤销」和「忽略」
+     * 会同时存在，界面上一个徽标说不清到底会怎么处理。
+     */
+    private fun setNewPermRule(t: RuleTarget, key: String) {
+        val list = Store.rules(this)
+        list.removeAll {
+            (t.perm.isNotEmpty() && it.kind == KIND_PERM && it.key == t.perm) ||
+                (t.op.isNotEmpty() && it.kind == KIND_OP && it.key == t.op)
         }
+        when (key) {
+            "revoke" -> list.add(Rule(KIND_PERM, t.perm, t.label, "revoke", true))
+            "", "allow" -> Unit
+            else -> list.add(Rule(KIND_OP, t.op, t.label, key, true))
+        }
+        Store.saveRules(this, list)
+        renderNewPerms()
     }
 
     private fun toast(s: String) {

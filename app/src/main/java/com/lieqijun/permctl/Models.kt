@@ -95,14 +95,4 @@ data class Rule(
     val label: String,
     val action: String,
     var enabled: Boolean = true
-) {
-    fun actionText(): String = when {
-        kind == KIND_PERM -> "撤销"
-        action == "ignore" -> "忽略"
-        action == "deny" -> "拒绝"
-        action == "foreground" -> "仅前台"
-        else -> action
-    }
-
-    fun targetText(): String = if (kind == KIND_PERM) "权限" else "AppOps"
-}
+)
