@@ -299,33 +299,58 @@ class MainActivity : Activity() {
         return out
     }
 
-    private fun renderPerms() {
-        val out = ArrayList<ListItem>()
-        // 快照统一从 PkgRepo 读：详情页改完会回写同一份缓存，这里跟着变，
-        // 不像以前那样各自存一份、两边对不上。
-        val snapshot = PkgRepo.snap()
-        val hasSnap = snapshot.isNotEmpty()
+    /**
+     * 每个权限「有多少应用已允许 / 有多少应用申请了」。
+     *
+     * 隐藏系统应用时两个计数都只算看得见的应用 —— 否则徽标写着「12 个」、
+     * 点进去只看到 3 个，对不上。
+     * 「按权限」和「新装权限」两页共用这一份，排序结果才会一致。
+     */
+    private class PermCounts(val granted: HashMap<String, Int>, val declared: HashMap<String, Int>)
 
-        // 隐藏系统应用时，两个计数都只算看得见的应用 ——
-        // 否则徽标写着「12 个」、点进去只看到 3 个，对不上。
+    private fun permCounts(): PermCounts {
         val showSys = Store.showSys(this)
         val sys = PkgRepo.systemPackages(this)
         fun visible(pkg: String) = showSys || !sys.contains(pkg)
 
-        val declared = PkgRepo.declaredAll(this)
-        val declCount = HashMap<String, Int>()
-        for ((pkg, list) in declared) {
+        val declared = HashMap<String, Int>()
+        for ((pkg, list) in PkgRepo.declaredAll(this)) {
             if (!visible(pkg)) continue
-            for (p in list) declCount[p] = (declCount[p] ?: 0) + 1
+            for (p in list) declared[p] = (declared[p] ?: 0) + 1
         }
-
-        val grantedCount = HashMap<String, Int>()
-        for ((pkg, m) in snapshot) {
+        val granted = HashMap<String, Int>()
+        for ((pkg, m) in PkgRepo.snap()) {
             if (!visible(pkg)) continue
             for ((perm, st) in m) {
-                if (st.granted) grantedCount[perm] = (grantedCount[perm] ?: 0) + 1
+                if (st.granted) granted[perm] = (granted[perm] ?: 0) + 1
             }
         }
+        return PermCounts(granted, declared)
+    }
+
+    /** 0 = 已允许，1 = 有人申请但没给，2 = 没人申请。数字小的排上面 */
+    private fun permRank(granted: Int, declared: Int): Int = when {
+        granted > 0 -> 0
+        declared > 0 -> 1
+        else -> 2
+    }
+
+    /** 组内排序：先按上面的档位，同一档按中文名拼音 */
+    private fun sortInGroup(items: List<Pair<Int, ListItem>>): List<ListItem> = items
+        .sortedWith(
+            compareBy<Pair<Int, ListItem>> { it.first }
+                .thenComparator { a, b -> Catalog.zhCompare(a.second.title, b.second.title) }
+        )
+        .map { it.second }
+
+    private fun renderPerms() {
+        val out = ArrayList<ListItem>()
+        // 快照统一从 PkgRepo 读：详情页改完会回写同一份缓存，这里跟着变，
+        // 不像以前那样各自存一份、两边对不上。
+        val hasSnap = PkgRepo.hasSnapshot()
+        val counts = permCounts()
+        val grantedCount = counts.granted
+        val declCount = counts.declared
 
         // 按分组输出，分组顺序沿用目录（位置 → 相机 → …），没收录的落在最后一组。
         // 组内两级排序：
@@ -338,13 +363,8 @@ class MainActivity : Activity() {
             if (!manageable(opt.name)) continue
             val n = grantedCount[opt.name] ?: 0
             val decl = declCount[opt.name] ?: 0
-            val rank = when {
-                n > 0 -> 0
-                decl > 0 -> 1
-                else -> 2
-            }
             groups.getOrPut(opt.group) { ArrayList() }.add(
-                rank to ListItem(
+                permRank(n, decl) to ListItem(
                     title = opt.label,
                     sub = opt.name.removePrefix("android.permission.") +
                         if (decl > 0) " · $decl 个申请" else "",
@@ -366,11 +386,7 @@ class MainActivity : Activity() {
         for ((g, items) in groups) {
             if (items.isEmpty()) continue
             out.add(ListItem(title = g, header = true))
-            val sorted = items.sortedWith(
-                compareBy<Pair<Int, ListItem>> { it.first }
-                    .thenComparator { a, b -> Catalog.zhCompare(a.second.title, b.second.title) }
-            )
-            out.addAll(sorted.map { it.second })
+            out.addAll(sortInGroup(items))
         }
         permAdapter.submit(out)
     }
@@ -384,17 +400,29 @@ class MainActivity : Activity() {
      */
     private fun renderNewPerms() {
         val rules = Store.rules(this)
+        val counts = permCounts()
         val out = ArrayList<ListItem>()
 
-        val groups = LinkedHashMap<String, ArrayList<ListItem>>()
+        // 排序与「按权限」页完全一致：已允许的最上面，其次有人申请但没给，
+        // 最后没人申请；同一档按拼音。为了让这个顺序看得懂，
+        // 副标题里把「N 个已允许 / N 个申请」也带上 —— 否则按一个没显示的条件排序，
+        // 看起来还是乱的。
+        val groups = LinkedHashMap<String, ArrayList<Pair<Int, ListItem>>>()
         for (opt in permOptions()) {
             if (!manageable(opt.name)) continue
             val op = Catalog.permToOp[opt.name] ?: ""
+            val n = counts.granted[opt.name] ?: 0
+            val decl = counts.declared[opt.name] ?: 0
             val (badge, color) = newPermBadge(rules, opt.name, op)
+
+            val sub = StringBuilder(opt.name.removePrefix("android.permission."))
+            if (n > 0) sub.append(" · $n 个已允许")
+            else if (decl > 0) sub.append(" · $decl 个申请")
+
             groups.getOrPut(opt.group) { ArrayList() }.add(
-                ListItem(
+                permRank(n, decl) to ListItem(
                     title = opt.label,
-                    sub = opt.name.removePrefix("android.permission."),
+                    sub = sub.toString(),
                     badge = badge,
                     badgeColor = color,
                     payload = RuleTarget(opt.name, op, opt.label)
@@ -403,9 +431,7 @@ class MainActivity : Activity() {
         }
         for ((g, items) in groups) {
             out.add(ListItem(title = g, header = true))
-            out.addAll(
-                items.sortedWith(Comparator<ListItem> { a, b -> Catalog.zhCompare(a.title, b.title) })
-            )
+            out.addAll(sortInGroup(items))
         }
 
         // 只有 appop、没有对应权限的那些（剪贴板、后台运行…）也得列出来，
