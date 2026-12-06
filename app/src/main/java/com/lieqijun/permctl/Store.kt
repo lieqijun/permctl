@@ -20,6 +20,7 @@ object Store {
     private const val K_KNOWN = "known"
     private const val K_WL = "whitelist"
     private const val K_SEEDED = "seeded"
+    private const val K_SHOW_SYS = "show_sys"
 
     private fun p(c: Context) = c.getSharedPreferences(NAME, Context.MODE_PRIVATE)
 
@@ -125,5 +126,15 @@ object Store {
 
     fun markSeeded(c: Context) {
         p(c).edit().putBoolean(K_SEEDED, true).apply()
+    }
+
+    /**
+     * 是否显示系统应用。默认关 —— 系统包有一两百个，混在用户应用里根本没法看。
+     * 按应用页的勾选框和按权限页的列表共用这一个开关。
+     */
+    fun showSys(c: Context): Boolean = p(c).getBoolean(K_SHOW_SYS, false)
+
+    fun saveShowSys(c: Context, v: Boolean) {
+        p(c).edit().putBoolean(K_SHOW_SYS, v).apply()
     }
 }

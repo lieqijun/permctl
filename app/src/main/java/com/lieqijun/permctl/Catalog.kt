@@ -242,6 +242,15 @@ object Catalog {
         "ACTIVITY_RECOGNITION" to PREFIX + "ACTIVITY_RECOGNITION"
     )
 
+    /**
+     * 反向：权限 → 对应的 appop。
+     *
+     * 「按权限」页里要能像「按应用」页那样设忽略 / 仅前台 / 拒绝，
+     * 那些模式只能通过 appop 设，所以得知道这个权限对应哪个 op。
+     * 表里没有对应关系的（精确定时、无障碍等）就只提供允许 / 撤销。
+     */
+    val permToOp: Map<String, String> = opPermHint.entries.associate { (op, perm) -> perm to op }
+
     fun isKnownPerm(name: String): Boolean = permMap.containsKey(name)
 
     fun isKnownOp(op: String): Boolean = opMap.containsKey(op)

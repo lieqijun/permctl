@@ -8,6 +8,8 @@ import android.os.Handler
 import android.os.Looper
 import android.text.Editable
 import android.text.TextWatcher
+import android.view.Menu
+import android.view.MenuItem
 import android.view.View
 import android.widget.Toast
 import com.lieqijun.permctl.databinding.ActivityMainBinding
@@ -63,6 +65,14 @@ class MainActivity : Activity() {
             }
         })
 
+        // 系统应用默认藏起来：一二百个 com.android.* 混在用户应用里，列表没法看。
+        // 按权限页的申请者列表也认这个开关，两处行为保持一致。
+        b.cbSys.isChecked = Store.showSys(this)
+        b.cbSys.setOnCheckedChangeListener { _, checked ->
+            Store.saveShowSys(this, checked)
+            renderApps()
+        }
+
         b.lvApps.setOnItemClickListener { _, _, pos, _ ->
             val pkg = (appAdapter.getItem(pos) as ListItem).payload as? String
             if (pkg != null) {
@@ -117,8 +127,27 @@ class MainActivity : Activity() {
         super.onResume()
         if (Dirty.changed) {
             Dirty.changed = false
+            // 详情页改完一项会就地修正快照，所以这里不用重跑 dumpsys，命中缓存即可秒回
             if (rootOk) refresh()
         }
+    }
+
+    override fun onCreateOptionsMenu(menu: Menu): Boolean {
+        menuInflater.inflate(R.menu.main, menu)
+        return true
+    }
+
+    override fun onOptionsItemSelected(item: MenuItem): Boolean {
+        if (item.itemId == R.id.mRefresh) {
+            if (!rootOk) {
+                boot()
+            } else {
+                PkgRepo.invalidate()
+                refresh(force = true)
+            }
+            return true
+        }
+        return super.onOptionsItemSelected(item)
     }
 
     // ---------------- 启动与刷新 ----------------
@@ -136,9 +165,12 @@ class MainActivity : Activity() {
                 busy = false
                 rootOk = ok
                 if (ok) {
+                    // 授权成功了就别再占着屏幕顶上那一行
                     b.tvRoot.text = "root：已授权 · $mode"
-                    refresh()
+                    b.barRoot.visibility = View.GONE
+                    refresh(force = true)
                 } else {
+                    b.barRoot.visibility = View.VISIBLE
                     b.tvRoot.setTextColor(getColor(R.color.bad))
                     b.tvRoot.text = "root：未授权 —— 点这里重试"
                     toast("拿不到 root，什么都改不了")
@@ -147,7 +179,12 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun refresh() {
+    /**
+     * @param force true 时丢掉缓存重新 `dumpsys package`；false 时用 PkgRepo 里 5 分钟内的快照。
+     *
+     * 平时进页面走缓存（秒开），只有从详情页改完东西回来、或者手动点「重新读取」才强制重读。
+     */
+    private fun refresh(force: Boolean = false) {
         b.tvStat.text = "读取中…"
         io.execute {
             try {
@@ -161,7 +198,11 @@ class MainActivity : Activity() {
                 renderApps()
             }
 
-            val snap = PkgRepo.snapshotAll()
+            // 顺带把按权限页要用的两份数据在后台线程热起来，别留到渲染时再算
+            PkgRepo.declaredAll(this)
+            PkgRepo.systemPackages(this)
+
+            val snap = PkgRepo.snapshotAll(force)
             val c = HashMap<String, Int>()
             for ((pkg, m) in snap) {
                 var n = 0
@@ -197,8 +238,11 @@ class MainActivity : Activity() {
 
     private fun renderApps() {
         val wl = Store.whitelist(this)
+        // 搜索时不套系统应用过滤：搜 "com.android" 就是想找系统包
+        val showSys = b.cbSys.isChecked || query.isNotEmpty()
         val out = ArrayList<ListItem>()
         for (a in apps) {
+            if (a.system && !showSys) continue
             if (query.isNotEmpty() &&
                 !a.label.lowercase().contains(query) &&
                 !a.pkg.lowercase().contains(query)
@@ -230,6 +274,17 @@ class MainActivity : Activity() {
     private fun renderPerms() {
         val out = ArrayList<ListItem>()
         val hasSnap = snapshot.isNotEmpty()
+
+        // 「谁申请了」来自 PackageManager（一次调用拿全），「谁被允许」来自快照。
+        // 两个都算出来，徽标才能区分「没人申请」和「申请了但被拒」。
+        val declared = PkgRepo.declaredAll(this)
+        val declCount = HashMap<String, Int>()
+        for (list in declared.values) {
+            for (p in list) {
+                if (Catalog.isKnownPerm(p)) declCount[p] = (declCount[p] ?: 0) + 1
+            }
+        }
+
         for (g in Catalog.permGroups) {
             out.add(ListItem(title = g, header = true))
             for (p in Catalog.perms) {
@@ -238,14 +293,17 @@ class MainActivity : Activity() {
                 for (m in snapshot.values) {
                     if (m[p.name] == true) n++
                 }
+                val decl = declCount[p.name] ?: 0
                 out.add(
                     ListItem(
                         title = p.label,
-                        sub = p.name.removePrefix("android.permission."),
+                        sub = p.name.removePrefix("android.permission.") +
+                            if (decl > 0) " · $decl 个申请" else "",
                         badge = when {
                             !hasSnap -> "—"
                             n > 0 -> "$n 个"
-                            else -> "无人持有"
+                            decl > 0 -> "未授予"
+                            else -> "无人申请"
                         },
                         badgeColor = when {
                             !hasSnap -> getColor(R.color.neutral)
@@ -484,7 +542,8 @@ class MainActivity : Activity() {
             ui.post {
                 toast("完成：成功 $ok 项，失败 $fail 项")
                 renderLogs()
-                refresh()
+                PkgRepo.invalidate()
+                refresh(force = true)
             }
         }
     }

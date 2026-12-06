@@ -127,6 +127,8 @@ object Policy {
                     val mark = if (ch.applied) "" else "（失败）"
                     Store.log(ctx, "新装 $pkg · ${ch.target} ${ch.from}→${ch.to}$mark")
                 }
+                // 刚改过权限，全量快照已经不准了
+                PkgRepo.invalidate()
             }
         }
 

@@ -193,6 +193,9 @@ class AppDetailActivity : Activity() {
                 val target = pkg
                 io.execute {
                     Shell.setPerm(target, perm, want)
+                    // 共享快照就地修正：回主界面时不用重跑 dumpsys
+                    PkgRepo.patchPerm(target, perm, want)
+                    Catalog.permToOp[perm]?.let { PkgRepo.invalidateOp(it) }
                     Store.log(
                         this,
                         "${if (want) "授予" else "撤销"} $target 的 ${Catalog.permLabel(perm)}"
@@ -213,6 +216,7 @@ class AppDetailActivity : Activity() {
                 val target = pkg
                 io.execute {
                     Shell.setOp(target, op, mode)
+                    PkgRepo.invalidateOp(op)
                     Store.log(this, "设置 $target 的 ${Catalog.opLabel(op)} → ${Catalog.opStateText(mode)}")
                     Dirty.changed = true
                     reload()
@@ -235,6 +239,8 @@ class AppDetailActivity : Activity() {
                     for (p in declared) {
                         if (Catalog.isKnownPerm(p) && perms[p] == true) {
                             if (Shell.setPerm(target, p, false)) n++
+                            PkgRepo.patchPerm(target, p, false)
+                            Catalog.permToOp[p]?.let { PkgRepo.invalidateOp(it) }
                         }
                     }
                     Store.log(this, "撤销 $target 的全部运行时权限：$n 项")
