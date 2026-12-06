@@ -492,9 +492,19 @@ class MainActivity : Activity() {
             val targets = PkgRepo.apps(this).filter {
                 !it.system && it.pkg != packageName && !wl.contains(it.pkg)
             }
+            // 用已有的全量快照代替「每个应用各跑一次 dumpsys package」，
+            // 否则 200 个应用要等好几分钟
+            val snap = PkgRepo.snapshotAll()
+            val decl = PkgRepo.declaredAll(this)
             val changes = ArrayList<Policy.Change>()
             for (a in targets) {
-                changes.addAll(Policy.apply(this, a.pkg, rules, dryRun = true))
+                changes.addAll(
+                    Policy.apply(
+                        this, a.pkg, rules, dryRun = true,
+                        declaredOverride = if (decl.isEmpty()) null else (decl[a.pkg]?.toSet() ?: emptySet()),
+                        permStateOverride = snap[a.pkg]
+                    )
+                )
             }
             ui.post {
                 if (changes.isEmpty()) {
@@ -523,11 +533,17 @@ class MainActivity : Activity() {
                 !it.system && it.pkg != packageName && !wl.contains(it.pkg)
             }
             val known = Store.known(this)
+            val snap = PkgRepo.snapshotAll()
+            val decl = PkgRepo.declaredAll(this)
             var ok = 0
             var fail = 0
             for (a in targets) {
                 val changes = try {
-                    Policy.apply(this, a.pkg, rules, dryRun = false)
+                    Policy.apply(
+                        this, a.pkg, rules, dryRun = false,
+                        declaredOverride = if (decl.isEmpty()) null else (decl[a.pkg]?.toSet() ?: emptySet()),
+                        permStateOverride = snap[a.pkg]
+                    )
                 } catch (_: Throwable) {
                     emptyList<Policy.Change>()
                 }

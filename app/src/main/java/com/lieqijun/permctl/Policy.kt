@@ -26,13 +26,24 @@ object Policy {
      * 对单个应用套用规则。
      *
      * dryRun = true 时只计算「会改什么」，一条命令都不执行，用于试运行预览。
+     *
+     * [declaredOverride] / [permStateOverride] 是批量场景的加速通道：
+     * 不传就得为每个应用各跑一次 `dumpsys package <pkg>`，200 个应用等于 200 次，
+     * 批量套用会卡好几分钟。调用方手上已经有全量快照，直接递进来就行。
      */
-    fun apply(ctx: Context, pkg: String, rules: List<Rule>, dryRun: Boolean): List<Change> {
+    fun apply(
+        ctx: Context,
+        pkg: String,
+        rules: List<Rule>,
+        dryRun: Boolean,
+        declaredOverride: Set<String>? = null,
+        permStateOverride: Map<String, Boolean>? = null
+    ): List<Change> {
         val out = ArrayList<Change>()
         if (rules.isEmpty() || !SAFE.matches(pkg)) return out
 
-        val declared = PkgRepo.requested(ctx, pkg).toSet()
-        var permState: MutableMap<String, Boolean>? = null
+        val declared = declaredOverride ?: PkgRepo.requested(ctx, pkg).toSet()
+        var permState: MutableMap<String, Boolean>? = permStateOverride?.let { HashMap(it) }
         var opState: MutableMap<String, String>? = null
 
         for (r in rules) {
