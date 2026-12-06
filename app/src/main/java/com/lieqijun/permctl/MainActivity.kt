@@ -27,7 +27,6 @@ class MainActivity : Activity() {
     private var rootOk = false
     private var busy = false
     private var apps: List<AppEntry> = emptyList()
-    private var snapshot: Map<String, Map<String, PermState>> = emptyMap()
     private var counts: Map<String, Int> = emptyMap()
     private var query = ""
     private var sort = SORT_NAME
@@ -120,7 +119,7 @@ class MainActivity : Activity() {
         super.onResume()
         if (Dirty.changed) {
             Dirty.changed = false
-            // 详情页改完一项会就地修正快照，所以这里不用重跑 dumpsys，命中缓存即可秒回
+            // 详情页改完已经回读过那几个包，缓存是准的，这里命中缓存就能秒回
             if (rootOk) refresh()
         }
     }
@@ -171,7 +170,8 @@ class MainActivity : Activity() {
                 renderApps()
             }
 
-            // 顺带把按权限页要用的两份数据在后台线程热起来，别留到渲染时再算
+            // 顺带把按权限页要用的几份数据在后台线程热起来，别留到渲染时再算
+            PkgRepo.dangerousPerms()
             PkgRepo.declaredAll(this)
             PkgRepo.systemPackages(this)
 
@@ -185,7 +185,6 @@ class MainActivity : Activity() {
                 c[pkg] = n
             }
             ui.post {
-                snapshot = snap
                 counts = c
                 renderApps()
                 renderPerms()
@@ -288,13 +287,17 @@ class MainActivity : Activity() {
         val out = ArrayList<PermOption>()
         for (p in Catalog.perms) out.add(PermOption(p.name, p.label, p.group))
         for (name in PkgRepo.extraPermissions(this)) {
-            out.add(PermOption(name, name.removePrefix("android.permission."), "目录未收录"))
+            // 目录没收录的也要有中文名：先问系统自带的翻译，实在没有才退回常量名
+            out.add(PermOption(name, PkgRepo.permLabel(this, name), "目录未收录"))
         }
         return out
     }
 
     private fun renderPerms() {
         val out = ArrayList<ListItem>()
+        // 快照统一从 PkgRepo 读：详情页改完会回写同一份缓存，这里跟着变，
+        // 不像以前那样各自存一份、两边对不上。
+        val snapshot = PkgRepo.snap()
         val hasSnap = snapshot.isNotEmpty()
 
         // 隐藏系统应用时，两个计数都只算看得见的应用 ——
@@ -318,8 +321,12 @@ class MainActivity : Activity() {
             }
         }
 
-        // 按分组输出，顺序沿用目录；没收录的落在最后一组。
-        // 组内按「配置情况」排：已允许的在最上面，其次有人申请但没给，最后没人申请。
+        // 按分组输出，分组顺序沿用目录（位置 → 相机 → …），没收录的落在最后一组。
+        // 组内两级排序：
+        //   1. 配置情况：已允许的最上面，其次有人申请但没给，最后没人申请
+        //   2. 同一档里按中文名拼音排 —— 以前这里靠「目录原顺序」兜着，
+        //      目录是手写的、顺序没什么道理，条目一多（比如「系统与特殊」）
+        //      看起来就是没排序。
         val groups = LinkedHashMap<String, ArrayList<Pair<Int, ListItem>>>()
         for (opt in permOptions()) {
             if (!manageable(opt.name)) continue
@@ -353,8 +360,11 @@ class MainActivity : Activity() {
         for ((g, items) in groups) {
             if (items.isEmpty()) continue
             out.add(ListItem(title = g, header = true))
-            // sortedBy 是稳定排序，同一档里保持目录原有顺序
-            out.addAll(items.sortedBy { it.first }.map { it.second })
+            val sorted = items.sortedWith(
+                compareBy<Pair<Int, ListItem>> { it.first }
+                    .thenComparator { a, b -> Catalog.zhCompare(a.second.title, b.second.title) }
+            )
+            out.addAll(sorted.map { it.second })
         }
         permAdapter.submit(out)
     }

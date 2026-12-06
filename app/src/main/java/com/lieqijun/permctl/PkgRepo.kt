@@ -49,11 +49,17 @@ object PkgRepo {
 
     private val OP_RE = Regex("""^\s+([A-Z][A-Z0-9_]+): ([a-z]+)""", RegexOption.MULTILINE)
 
+    /** `pm list permissions -g -d` 里的一行：`permission:android.permission.CAMERA` */
+    private val DANGER_RE = Regex("""permission:(android\.permission\.[A-Z0-9_]+)""")
+
     /** `appops query-op` 能反查的模式，顺序无所谓，后面写进 map 的覆盖前面的 */
     private val OP_QUERY_MODES = listOf("allow", "foreground", "ignore", "deny", "default")
 
     /** 快照多久算过期。5 分钟内多次进出页面都不重读，超过就重来一次 */
     private const val TTL = 5 * 60 * 1000L
+
+    /** 超过这么多包要刷新时，全量 dumpsys 比逐包重读更划算 */
+    private const val BULK_REFRESH = 8
 
     // ---------------- 缓存 ----------------
 
@@ -62,6 +68,16 @@ object PkgRepo {
 
     @Volatile
     private var snapAt = 0L
+
+    /**
+     * 快照代数。改权限、作废缓存都会 +1。
+     *
+     * 用来挡住一个不容易发现的竞态：`dumpsys package` 要跑一两秒，
+     * 如果这期间用户改了某项权限，解析完的结果就是旧的 —— 直接写回去会把
+     * 刚改的东西"改回原样"。所以解析前记下代数，写回前再比一次。
+     */
+    @Volatile
+    private var snapGen = 0
 
     @Volatile
     private var declaredCache: Map<String, List<String>>? = null
@@ -75,12 +91,14 @@ object PkgRepo {
     private val labelCache = ConcurrentHashMap<String, String>()
     private val iconCache = ConcurrentHashMap<String, Drawable>()
     private val changeCache = ConcurrentHashMap<String, Boolean>()
+    private val permLabelCache = ConcurrentHashMap<String, String>()
 
     /** 有快照就可以直接渲染，不必先显示「读取中…」 */
     fun hasSnapshot(): Boolean = snapCache != null
 
     /** 改完东西之后调用：下次读会重新 dumpsys */
     fun invalidate() {
+        snapGen++
         snapCache = null
         snapAt = 0L
         declaredCache = null
@@ -90,14 +108,45 @@ object PkgRepo {
     }
 
     /**
-     * 改了一项权限后就地修正缓存。
+     * 只重读指定几个包，把最新的权限状态写回快照。
      *
-     * `pm grant/revoke` 的结果是确定的，没必要为了刷新一行而把几 MB 的 dumpsys 重跑一遍。
-     * 补上 USER_SET：命令改权限等于用户明确表了态，之后不该再算「每次询问」。
+     * 改完一项权限用它刷新界面：一次 `dumpsys package <pkg>` 只要几十毫秒，
+     * 比「全量 dumpsys 重来一遍」快一个数量级，界面能立刻反映真相 ——
+     * 而不是先显示一个猜出来的状态、过一会儿又变回去。
+     *
+     * 这是「不退出界面连续改两次，第一次会失效」的根因修复：
+     * 以前改完只是往缓存里塞一个猜的值，列表行里的 `state` 还是旧的；
+     * 第二次改的时候如果拿旧值做判断（比如「本来是允许的所以撤销」），
+     * 就会把第一次的结果覆盖回去。现在改完立刻回读真相，行和缓存永远一致。
      */
-    fun patchPerm(pkg: String, perm: String, granted: Boolean) {
-        snapCache?.get(pkg)?.put(perm, PermState(granted, "USER_SET"))
+    fun refreshPackages(pkgs: Collection<String>) {
+        val cache = snapCache ?: return
+        if (pkgs.isEmpty()) return
+        // 一个包一次 `dumpsys package <pkg>` 只要几十毫秒；但要改的是几十个应用时，
+        // 逐包重读反而比一次全量 dumpsys 慢，这时候直接作废缓存让下一次全量重读。
+        if (pkgs.size > BULK_REFRESH) {
+            invalidate()
+            return
+        }
+        var hit = false
+        for (pkg in pkgs) {
+            if (!ok(pkg)) continue
+            val fresh = permStates(pkg)
+            if (fresh.isEmpty()) continue
+            val target = cache.getOrPut(pkg) { ConcurrentHashMap() }
+            target.clear()
+            target.putAll(fresh)
+            hit = true
+        }
+        if (hit) {
+            // 让正在跑的 snapshotAll 别把旧结果写回来
+            snapGen++
+            snapAt = System.currentTimeMillis()
+        }
     }
+
+    /** 当前快照（可能为空）。界面统一从这里读，不要各自再存一份，否则两边会不一致 */
+    fun snap(): Map<String, Map<String, PermState>> = snapCache ?: emptyMap()
 
     /** 改了某个 op 之后让它那条反查缓存失效 */
     fun invalidateOp(op: String) {
@@ -146,7 +195,29 @@ object PkgRepo {
                 )
             )
         }
-        out.sortBy { it.label.lowercase() }
+        // 按拼音排，不是按码位排 —— 后者对汉字来说等于乱序
+        out.sortWith(Comparator<AppEntry> { a, b -> Catalog.zhCompare(a.label, b.label) })
+        return out
+    }
+
+    /** 系统认定的 dangerous 运行时权限，由 [dangerousPerms] 填一次 */
+    @Volatile
+    private var dangerousSet: Set<String>? = null
+
+    /**
+     * 系统里全部 dangerous 运行时权限的名字。
+     *
+     * 系统自己就是拿这份清单决定「哪些权限能运行时授予」的，比读
+     * `PermissionInfo.protectionLevel` 准 —— 那个字段在 API 37 已经废弃，
+     * 而且每个权限都要各查一次 PackageManager。
+     * 权限定义不会热更新，所以一条命令读一次就够，进程活多久用多久。
+     */
+    fun dangerousPerms(): Set<String> {
+        dangerousSet?.let { return it }
+        val out = HashSet<String>()
+        val text = RootShell.run("pm list permissions -g -d").text()
+        for (m in DANGER_RE.findAll(text)) out.add(m.groupValues[1])
+        if (out.isNotEmpty()) dangerousSet = out
         return out
     }
 
@@ -161,16 +232,25 @@ object PkgRepo {
      */
     fun changeable(ctx: Context, perm: String): Boolean {
         changeCache[perm]?.let { return it }
-        val v = try {
-            val info = ctx.packageManager.getPermissionInfo(perm, 0)
-            (info.protectionLevel and PermissionInfo.PROTECTION_MASK_BASE) ==
-                PermissionInfo.PROTECTION_DANGEROUS
-        } catch (_: Throwable) {
-            // 查不到（设备上没定义这个权限）就当改不了
-            false
-        }
+        val v = dangerousSet?.contains(perm) ?: changeableByPm(ctx, perm)
         changeCache[perm] = v
         return v
+    }
+
+    /**
+     * 兜底判断。`protectionLevel` / `PROTECTION_MASK_BASE` 在 API 37 已废弃，
+     * 但只有这条路能在「系统权限清单没读出来」时立刻给出答案
+     * （比如没 root、或某个 ROM 的 `pm list permissions` 输出格式不一样），
+     * 所以留着它并显式抑制警告 —— 正常路径走不到这里。
+     */
+    @Suppress("DEPRECATION")
+    private fun changeableByPm(ctx: Context, perm: String): Boolean = try {
+        val info = ctx.packageManager.getPermissionInfo(perm, 0)
+        (info.protectionLevel and PermissionInfo.PROTECTION_MASK_BASE) ==
+            PermissionInfo.PROTECTION_DANGEROUS
+    } catch (_: Throwable) {
+        // 查不到（设备上没定义这个权限）就当改不了
+        false
     }
 
     /** 应用名，按包名缓存 —— 按权限页一次要显示上百个，逐个查会拖慢渲染 */
@@ -325,7 +405,10 @@ object PkgRepo {
         val cached = snapCache
         if (!force && cached != null && System.currentTimeMillis() - snapAt < TTL) return cached
 
-        val out = HashMap<String, MutableMap<String, PermState>>()
+        // 记住开工时的代数：dumpsys 要跑一两秒，这期间用户完全可能改了一项权限。
+        // 那种情况下解析出来的结果是「改之前」的，写回去就等于把用户的修改抹掉。
+        val gen = snapGen
+        val out = ConcurrentHashMap<String, MutableMap<String, PermState>>()
         val text = RootShell.run("dumpsys package").text()
         if (text.length < 2000) return cached ?: out
 
@@ -343,10 +426,12 @@ object PkgRepo {
                 out[cur]?.put(m.groupValues[1], toState(m.groupValues[2], m.groupValues[3]))
             }
         }
-        if (out.isNotEmpty()) {
-            snapCache = out
-            snapAt = System.currentTimeMillis()
-        }
+        if (out.isEmpty()) return cached ?: out
+
+        // 期间没被改过才收下；被改过就丢掉这份旧结果，继续用内存里那份（它带着最新的改动）
+        if (gen != snapGen) return cached ?: out
+        snapCache = out
+        snapAt = System.currentTimeMillis()
         return out
     }
 
@@ -396,5 +481,33 @@ object PkgRepo {
             }
         }
         return out.sorted()
+    }
+
+    /**
+     * 权限的中文名。
+     *
+     * 三级回落：
+     *  1. [Catalog] 手写的中文目录 —— 常用权限都在这里
+     *  2. 系统自带的中文名 —— 目录没收录时问 PackageManager 要 `loadLabel`。
+     *     系统权限的中文翻译就在 framework 资源里，LineageOS 上也一样有，
+     *     所以「未收录」的那些也能显示成「接续通话」而不是 `ACCEPT_HANDOVER`。
+     *  3. 常量名（去掉 `android.permission.` 前缀）
+     *
+     * 第 2 步会拒绝两种情况：和常量名一样（说明没翻译）、太长（那是描述不是名字）。
+     */
+    fun permLabel(ctx: Context, name: String): String {
+        if (Catalog.isKnownPerm(name)) return Catalog.permLabel(name)
+        permLabelCache[name]?.let { return it }
+
+        val short = name.removePrefix("android.permission.")
+        var v = short
+        try {
+            val info = ctx.packageManager.getPermissionInfo(name, 0)
+            val sys = info.loadLabel(ctx.packageManager).toString().trim()
+            if (sys.isNotEmpty() && sys != name && sys != short && sys.length <= 20) v = sys
+        } catch (_: Throwable) {
+        }
+        permLabelCache[name] = v
+        return v
     }
 }

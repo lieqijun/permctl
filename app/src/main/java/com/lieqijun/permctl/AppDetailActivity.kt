@@ -56,6 +56,9 @@ class AppDetailActivity : Activity() {
     private fun reload() {
         val target = pkg
         io.execute {
+            // 先拿系统认定的危险权限清单，下面判断「能不能改」全靠它
+            PkgRepo.dangerousPerms()
+
             var label = target
             var icon: Drawable? = null
             var system = false
@@ -101,18 +104,25 @@ class AppDetailActivity : Activity() {
 
         // ---- 运行时权限 ----
         b.llPerms.removeAllViews()
+        // 目录收录的按目录顺序在前，没收录的（系统新增的运行时权限）按拼音排后面。
+        // 以前这里只留目录收录的，结果新系统的权限在应用详情里根本不出现。
         val permList = declared
-            .filter { Catalog.isKnownPerm(it) }
-            .sortedBy { Catalog.permOrder[it] ?: 9999 }
+            .filter { Catalog.isKnownPerm(it) || PkgRepo.changeable(this, it) }
+            .sortedWith(Comparator<String> { x, y ->
+                val ox = Catalog.permOrder[x] ?: 9999
+                val oy = Catalog.permOrder[y] ?: 9999
+                if (ox != oy) ox.compareTo(oy)
+                else Catalog.zhCompare(PkgRepo.permLabel(this, x), PkgRepo.permLabel(this, y))
+            })
         if (permList.isEmpty()) {
-            note(b.llPerms, "这个应用没有申请目录里收录的权限")
+            note(b.llPerms, "这个应用没有申请可管理的权限")
         }
         for (name in permList) {
             val st = perms[name]
             val can = PkgRepo.changeable(this, name)
             addRow(
                 container = b.llPerms,
-                title = Catalog.permLabel(name),
+                title = PkgRepo.permLabel(this, name),
                 sub = name.removePrefix("android.permission.") +
                     if (can) "" else " · 只能去系统设置里改",
                 state = Catalog.permStateText(st),
@@ -122,7 +132,9 @@ class AppDetailActivity : Activity() {
                     else -> getColor(R.color.neutral)
                 }
             ) {
-                if (can) askPerm(name) else toast("「${Catalog.permLabel(name)}」不是运行时权限，pm 改不动，请到系统设置里改")
+                if (can) askPerm(name) else toast(
+                    "「${PkgRepo.permLabel(this, name)}」不是运行时权限，pm 改不动，请到系统设置里改"
+                )
             }
         }
 
@@ -193,15 +205,15 @@ class AppDetailActivity : Activity() {
 
     private fun askPerm(perm: String) {
         AlertDialog.Builder(this)
-            .setTitle(Catalog.permLabel(perm))
+            .setTitle(PkgRepo.permLabel(this, perm))
             .setItems(arrayOf("允许", "拒绝（撤销）")) { _, which ->
                 val want = which == 0
                 val target = pkg
                 io.execute {
                     Shell.setPerm(target, perm, want)
-                    // 共享快照就地修正：回主界面时不用重跑 dumpsys
-                    PkgRepo.patchPerm(target, perm, want)
                     Catalog.permToOp[perm]?.let { PkgRepo.invalidateOp(it) }
+                    // 回读真相再刷新：pm 失败时也常返回 0，只有重读才知道到底成没成
+                    PkgRepo.refreshPackages(listOf(target))
                     Dirty.changed = true
                     reload()
                 }
@@ -239,14 +251,12 @@ class AppDetailActivity : Activity() {
                     var n = 0
                     for (p in declared) {
                         // 只有运行时权限撤得动，别的 pm 会直接拒绝
-                        if (Catalog.isKnownPerm(p) && perms[p]?.granted == true &&
-                            PkgRepo.changeable(this, p)
-                        ) {
+                        if (perms[p]?.granted == true && PkgRepo.changeable(this, p)) {
                             if (Shell.setPerm(target, p, false)) n++
-                            PkgRepo.patchPerm(target, p, false)
                             Catalog.permToOp[p]?.let { PkgRepo.invalidateOp(it) }
                         }
                     }
+                    PkgRepo.refreshPackages(listOf(target))
                     Dirty.changed = true
                     ui.post {
                         if (n > 0) toast("已撤销 $n 项")

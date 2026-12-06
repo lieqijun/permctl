@@ -37,6 +37,9 @@ class PermDetailActivity : Activity() {
 
     private var perm = ""
     private var op = ""
+
+    /** 在 io 线程按系统权限清单重算，界面线程读 */
+    @Volatile
     private var canPerm = false
     private var rows: List<Row> = emptyList()
 
@@ -66,7 +69,7 @@ class PermDetailActivity : Activity() {
         }
         op = Catalog.permToOp[perm] ?: ""
         canPerm = PkgRepo.changeable(this, perm)
-        actionBar?.title = Catalog.permLabel(perm)
+        actionBar?.title = PkgRepo.permLabel(this, perm)
 
         adapter = RowAdapter(this)
         b.lvApps.adapter = adapter
@@ -103,8 +106,16 @@ class PermDetailActivity : Activity() {
         return super.onOptionsItemSelected(item)
     }
 
-    /** 多选状态下按返回先退出多选，而不是直接关页面 */
+    /**
+     * 多选状态下按返回先退出多选，而不是直接关页面。
+     *
+     * `onBackPressed` 在 API 33 起被标记为废弃（改走 OnBackInvokedCallback），
+     * 但清单里没有开 `enableOnBackInvokedCallback`，系统仍会调到这里。
+     * 加 `@Deprecated` 是编译器要求的写法 —— 覆盖一个废弃成员就得自己也标上，
+     * 否则每次构建都会报一条警告。
+     */
     @Suppress("DEPRECATION")
+    @Deprecated("兼容旧系统；Android 13+ 由系统返回手势分发到同一个逻辑")
     override fun onBackPressed() {
         if (selectMode) {
             clearSelection()
@@ -119,6 +130,10 @@ class PermDetailActivity : Activity() {
         // 缓存命中就不闪「读取中…」，直接拿旧内容重绘
         if (!PkgRepo.hasSnapshot()) b.tvHead.text = "读取中…"
         io.execute {
+            // 先拿到系统认定的危险权限清单，「能不能改」以它为准
+            PkgRepo.dangerousPerms()
+            canPerm = PkgRepo.changeable(this, perm)
+
             val snap = PkgRepo.snapshotAll()
             val declared = PkgRepo.declaredAll(this)
             val modes = if (op.isEmpty()) emptyMap() else PkgRepo.opModes(op)
@@ -140,9 +155,10 @@ class PermDetailActivity : Activity() {
                     )
                 )
             }
-            // 已允许的排最上面，其次是还没决定的，最后是明确拒绝的
+            // 已允许的排最上面，其次是还没决定的，最后是明确拒绝的；同档按应用名拼音
             out.sortWith(
-                compareBy<Row> { rank(it) }.thenBy { it.label.lowercase() }
+                compareBy<Row> { rank(it) }
+                    .thenComparator { a, b -> Catalog.zhCompare(a.label, b.label) }
             )
             ui.post { render(out) }
         }
@@ -163,7 +179,7 @@ class PermDetailActivity : Activity() {
         val grantedN = list.count { it.state?.granted == true }
         val askN = list.count { it.state != null && !it.state.granted && !it.state.decided }
         val sb = StringBuilder()
-        sb.append(Catalog.permLabel(perm)).append('\n')
+        sb.append(PkgRepo.permLabel(this, perm)).append('\n')
         sb.append(perm.removePrefix("android.permission."))
         sb.append(" · ").append(list.size).append(" 个应用申请")
         if (grantedN > 0) sb.append("，").append(grantedN).append(" 个已允许")
@@ -305,7 +321,7 @@ class PermDetailActivity : Activity() {
             return
         }
         AlertDialog.Builder(this)
-            .setTitle("${Catalog.permLabel(perm)} · $who")
+            .setTitle("${PkgRepo.permLabel(this, perm)} · $who")
             .setItems(labels.toTypedArray()) { _, which ->
                 val key = actionKeys()[which]
                 if (key == "revoke") {
@@ -344,30 +360,22 @@ class PermDetailActivity : Activity() {
                 val ok = when (key) {
                     "allow" -> {
                         val r = Shell.setPerm(pkg, p, true)
-                        PkgRepo.patchPerm(pkg, p, true)
                         // 权限给了但 appop 还是 ignore 的话等于没给，顺手一起放开
-                        if (o.isNotEmpty()) {
-                            Shell.setOp(pkg, o, "allow")
-                            PkgRepo.invalidateOp(o)
-                        }
+                        if (o.isNotEmpty()) Shell.setOp(pkg, o, "allow")
                         r
                     }
-                    "revoke" -> {
-                        val r = Shell.setPerm(pkg, p, false)
-                        PkgRepo.patchPerm(pkg, p, false)
-                        r
-                    }
+                    "revoke" -> Shell.setPerm(pkg, p, false)
                     "ask" -> Shell.resetToAsk(pkg, p)
-                    else -> {
-                        val r = Shell.setOp(pkg, o, key)
-                        PkgRepo.invalidateOp(o)
-                        r
-                    }
+                    else -> Shell.setOp(pkg, o, key)
                 }
                 if (ok) n++
             }
-            // 重置 flags 之后的结果没法预判，丢掉快照让界面重读真相
-            if (key == "ask") PkgRepo.invalidate()
+            // 改完立刻回读这几个包的真实状态，而不是往缓存里塞一个「猜」的值：
+            //  · 界面马上显示真相，不用等下一次全量 dumpsys
+            //  · 列表行和缓存始终一致，连续改第二次不会拿旧值把第一次覆盖回去
+            if (o.isNotEmpty()) PkgRepo.invalidateOp(o)
+            PkgRepo.refreshPackages(pkgs)
+
             val what = actionText(key)
             Dirty.changed = true
             ui.post {

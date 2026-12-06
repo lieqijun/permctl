@@ -1,5 +1,8 @@
 package com.lieqijun.permctl
 
+import java.text.Collator
+import java.util.Locale
+
 /**
  * 权限 / AppOps 的中文目录。
  *
@@ -446,6 +449,20 @@ object Catalog {
     fun isKnownPerm(name: String): Boolean = permMap.containsKey(name)
 
     fun isKnownOp(op: String): Boolean = opMap.containsKey(op)
+
+    /**
+     * 中文排序用的比较器。
+     *
+     * 直接比较字符串比的是 UTF-16 码位，汉字的顺序基本是乱的 ——
+     * 用户看到的就是「没排序」。Collator 按拼音排，才符合直觉。
+     * Collator 不是线程安全的，所以统一走 [zhCompare]。
+     */
+    private val zh: Collator = Collator.getInstance(Locale.SIMPLIFIED_CHINESE).apply {
+        strength = Collator.PRIMARY
+    }
+
+    @Synchronized
+    fun zhCompare(a: String, b: String): Int = zh.compare(a, b)
 
     /** 表里的原始顺序，界面按这个排，分组才不会乱 */
     val permOrder: Map<String, Int> = perms.withIndex().associate { it.value.name to it.index }
