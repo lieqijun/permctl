@@ -52,7 +52,7 @@ object RootShell {
     private val LF = byteArrayOf('\n'.code.toByte())
 
     /** 哨兵前缀：带随机量，命令输出几乎不可能撞上 */
-    private val MARK = "@@PMCTL" + Long.toHexString(System.nanoTime()) + "@@"
+    private val MARK = "@@PMCTL" + System.nanoTime().toString(16) + "@@"
 
     class Result(code: Int, out: ByteArray?, err: String?) {
         val code: Int = code

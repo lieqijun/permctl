@@ -26,7 +26,7 @@ class InstallReceiver : BroadcastReceiver() {
 
         val app = context.applicationContext
         val pending = goAsync()
-        Thread {
+        Thread({
             try {
                 Policy.applyNew(app, pkg)
             } catch (_: Throwable) {
