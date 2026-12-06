@@ -318,14 +318,20 @@ class MainActivity : Activity() {
             }
         }
 
-        // 按分组输出，顺序沿用目录；没收录的落在最后一组
-        val groups = LinkedHashMap<String, ArrayList<ListItem>>()
+        // 按分组输出，顺序沿用目录；没收录的落在最后一组。
+        // 组内按「配置情况」排：已允许的在最上面，其次有人申请但没给，最后没人申请。
+        val groups = LinkedHashMap<String, ArrayList<Pair<Int, ListItem>>>()
         for (opt in permOptions()) {
             if (!manageable(opt.name)) continue
             val n = grantedCount[opt.name] ?: 0
             val decl = declCount[opt.name] ?: 0
+            val rank = when {
+                n > 0 -> 0
+                decl > 0 -> 1
+                else -> 2
+            }
             groups.getOrPut(opt.group) { ArrayList() }.add(
-                ListItem(
+                rank to ListItem(
                     title = opt.label,
                     sub = opt.name.removePrefix("android.permission.") +
                         if (decl > 0) " · $decl 个申请" else "",
@@ -347,7 +353,8 @@ class MainActivity : Activity() {
         for ((g, items) in groups) {
             if (items.isEmpty()) continue
             out.add(ListItem(title = g, header = true))
-            out.addAll(items)
+            // sortedBy 是稳定排序，同一档里保持目录原有顺序
+            out.addAll(items.sortedBy { it.first }.map { it.second })
         }
         permAdapter.submit(out)
     }

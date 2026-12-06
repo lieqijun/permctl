@@ -28,10 +28,10 @@
         android:dividerHeight="0dp" />
 
     <Button
-        android:id="@+id/btnRevokeAll"
+        android:id="@+id/btnAction"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_margin="8dp"
-        android:text="全部撤销"
+        android:text="全选"
         android:textSize="13sp" />
 </LinearLayout>
