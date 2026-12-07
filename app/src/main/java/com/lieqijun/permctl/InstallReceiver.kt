@@ -47,6 +47,9 @@ class InstallReceiver : BroadcastReceiver() {
             Intent.ACTION_PACKAGE_FULLY_REMOVED, Intent.ACTION_PACKAGE_REMOVED -> {
                 try {
                     Store.removeKnown(app, pkg)
+                    // 卸干净了就别再留着「这条安装时权限被我撤过」的登记：
+                    // 包名可能被别的应用复用，留着只会在新应用详情里弹无意义的提示
+                    Store.clearXmlRevokedOf(app, pkg)
                 } catch (_: Throwable) {
                 }
             }

@@ -22,6 +22,10 @@ object Store {
     private const val K_SHOW_SYS = "show_sys"
     private const val K_SHOW_UNGRANTED = "show_ungranted"
     private const val K_SORT = "sort"
+    private const val K_XML_REVOKED = "xml_revoked"
+
+    /** 登记表里包名和权限名的分隔符：两者都不会含 '|'，拼串比存 JSON 省事 */
+    private const val SEP = "|"
 
     private fun p(c: Context) = c.getSharedPreferences(NAME, Context.MODE_PRIVATE)
 
@@ -135,5 +139,39 @@ object Store {
 
     fun saveShowUngranted(c: Context, v: Boolean) {
         p(c).edit().putBoolean(K_SHOW_UNGRANTED, v).apply()
+    }
+
+    // ---------------- 改过 packages.xml 的条目 ----------------
+
+    /**
+     * 记录「哪些『应用 + 安装时权限』是我们手动写成未授予的」。
+     *
+     * 必须记：`packages.xml` 里的 false 在应用升级/重装时会被系统按权限等级重算掉，
+     * 而系统不会通知任何人。没有这份登记，用户看到的只是「过几天它又自己回来了」。
+     * 有了它，打开应用详情时就能对照真实状态，发现被重置就提示重写。
+     */
+    fun xmlRevoked(c: Context): MutableSet<String> = getSet(c, K_XML_REVOKED)
+
+    private fun saveXmlRevoked(c: Context, set: Set<String>) = putSet(c, K_XML_REVOKED, set)
+
+    /** 这个应用下登记过的权限名 */
+    fun xmlRevokedOf(c: Context, pkg: String): List<String> =
+        xmlRevoked(c).filter { it.startsWith(pkg + SEP) }.map { it.substringAfter(SEP) }
+
+    fun addXmlRevoked(c: Context, pkg: String, perm: String) {
+        val set = xmlRevoked(c)
+        if (set.add(pkg + SEP + perm)) saveXmlRevoked(c, set)
+    }
+
+    fun removeXmlRevoked(c: Context, pkg: String, perm: String) {
+        val set = xmlRevoked(c)
+        if (set.remove(pkg + SEP + perm)) saveXmlRevoked(c, set)
+    }
+
+    /** 卸载时清掉这个应用的登记，免得包名被别的应用复用时提示乱弹 */
+    fun clearXmlRevokedOf(c: Context, pkg: String) {
+        val set = xmlRevoked(c)
+        val keep = set.filter { !it.startsWith(pkg + SEP) }
+        if (keep.size != set.size) saveXmlRevoked(c, keep.toSet())
     }
 }

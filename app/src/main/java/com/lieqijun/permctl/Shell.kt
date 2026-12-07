@@ -69,4 +69,22 @@ object Shell {
         RootShell.run("pm revoke $pkg $perm")
         return RootShell.run("pm clear-permission-flags $pkg $perm user-set user-fixed").ok
     }
+
+    /**
+     * 软重启框架：杀掉 system_server，zygote 跟着重启，等于一次轻量重启（约 20 秒）。
+     *
+     * 用来让 PackageManagerService 重新读 `/data/system/packages.xml` —— 手改过
+     * 授予记录之后不重启，系统内存里那份旧状态会把改动盖住，看起来就是「改了没用」。
+     *
+     * 为什么不用 `setprop ctl.restart zygote`：`ctl.*` 只允许 init 自己写，
+     * 多数 ROM 连 root shell 都被 SELinux 挡住。杀 system_server 之后由 zygote
+     * 的死亡回调把整个框架拉起来，这条路各系统上都一样。
+     *
+     * 调用之后**本进程必然被杀** —— 调用方不用等返回值，也别指望后面还有代码执行。
+     */
+    fun restartFramework() {
+        Thread({
+            RootShell.run("kill -9 \$(pidof system_server)")
+        }, "permctl-restart").start()
+    }
 }

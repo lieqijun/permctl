@@ -175,6 +175,23 @@ class AppDetailActivity : Activity() {
                 if (q.isEmpty()) "这个应用没有申请任何权限" else "没有匹配「$q」的权限"
             )
         }
+        // 用 packages.xml 撤过的条目：应用升级/重装时系统会按权限等级重新授予，
+        // 而且不会通知任何人。这里对照真实状态，发现又变回「授予」就摆一条重写入口，
+        // 否则用户只会觉得「过几天它自己又回来了」。
+        val drifted = Store.xmlRevokedOf(this, pkg).filter { curPerms[it]?.granted == true }
+        if (drifted.isNotEmpty()) {
+            addRow(
+                container = b.llPerms,
+                title = "${drifted.size} 项安装时权限仍是授予状态",
+                sub = if (q.isEmpty()) {
+                    "改动要重启框架才生效；应用升级/重装后系统也会重新授予 · 点此重写"
+                } else {
+                    "点此重写"
+                },
+                state = "重写",
+                color = getColor(R.color.accent)
+            ) { confirmXml(drifted, false) }
+        }
         for (name in permList) {
             val st = curPerms[name]
             val can = PkgRepo.changeable(this, name)
@@ -185,7 +202,9 @@ class AppDetailActivity : Activity() {
                 container = b.llPerms,
                 title = PkgRepo.permLabel(this, name),
                 sub = permSub(name, can, op),
-                state = Catalog.permStateText(st),
+                // 安装时授予的权限被撤掉之后，dumpsys 里这条就整个消失了（不是
+                // granted=false），所以查不到状态要按「未授予」说，而不是「未设置」
+                state = if (st == null && !can) "未授予" else Catalog.permStateText(st),
                 color = when {
                     st?.granted == true -> getColor(R.color.warn)
                     st?.decided == false -> getColor(R.color.accent)
@@ -377,16 +396,7 @@ class AppDetailActivity : Activity() {
     private fun showPermActionDialog(perm: String, canPerm: Boolean, op: String?) {
         val acts = PermActions.list(canPerm, op != null)
         if (acts.isEmpty()) {
-            // 真的没有开关：说清原因，有系统开关页就顺手给个入口
-            val page = systemPageFor(perm)
-            AlertDialog.Builder(this)
-                .setTitle("${PkgRepo.permLabel(this, perm)} · 改不动")
-                .setMessage(PermActions.noLeverNote(perm))
-                .setPositiveButton(if (page != null) "打开系统开关" else "知道了") { _, _ ->
-                    if (page != null) openSystemPage(perm, page)
-                }
-                .setNegativeButton("取消", null)
-                .show()
+            showNoLever(perm)
             return
         }
         AlertDialog.Builder(this)
@@ -395,6 +405,104 @@ class AppDetailActivity : Activity() {
                 runPermAction(perm, op, canPerm, acts[which].key)
             }
             .setNegativeButton("取消", null)
+            .show()
+    }
+
+    /**
+     * 「pm 改不动、也没有 AppOp」的兜底：直接改 packages.xml 里那条授予记录。
+     *
+     * 代价必须写在弹窗里 —— 要重启才生效，升级/重装后会被系统重置。
+     * 不写清楚，用户按完发现没变化，只会以为工具坏了。
+     */
+    private fun showNoLever(perm: String) {
+        val label = PkgRepo.permLabel(this, perm)
+        val granted = curPerms[perm]?.granted == true
+        val page = systemPageFor(perm)
+        val tracked = Store.xmlRevokedOf(this, pkg).contains(perm)
+        val msg = buildString {
+            append(PermActions.noLeverNote(perm))
+            if (tracked) {
+                append("\n\n当前仍显示为授予：可能还没重启生效，也可能已被系统在升级/重装时重置。")
+            }
+        }
+        val d = AlertDialog.Builder(this)
+            .setTitle("$label · 改不动")
+            .setMessage(msg)
+            .setPositiveButton(if (granted) "写入撤销" else "写回授予") { _, _ ->
+                confirmXml(listOf(perm), !granted)
+            }
+            .setNegativeButton("取消", null)
+        if (page != null) d.setNeutralButton("打开系统开关") { _, _ -> openSystemPage(perm, page) }
+        d.show()
+    }
+
+    /** 二次确认：把「改的是系统的内部文件」和「要重启」说在前面 */
+    private fun confirmXml(list: List<String>, want: Boolean) {
+        val what = if (list.size == 1) PkgRepo.permLabel(this, list[0]) else "${list.size} 项安装时权限"
+        AlertDialog.Builder(this)
+            .setTitle(if (want) "写回授予记录" else "写入未授予记录")
+            .setMessage(
+                "会改 /data/system/packages.xml 里「$what」的授予记录：\n\n" +
+                    "① 先把原文件备份到 " + PackagesXml.backupPath() + "；\n" +
+                    "② 只把这一个属性 granted 改成 " + (if (want) "true" else "false") +
+                    "，其它字节一个不动；写盘前用 XML 解析 + 包数量核对校验一遍，不过就不写；\n" +
+                    "③ 写完必须重启（或软重启框架）才生效。\n\n" +
+                    "这是系统的内部文件，写坏会导致所有应用的权限记录一起丢 —— " +
+                    "所以这里只改一个属性值，校验不过就一个字都不写。"
+            )
+            .setPositiveButton("写入") { _, _ -> doXml(list, want) }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun doXml(list: List<String>, want: Boolean) {
+        val target = pkg
+        io.execute {
+            var ok = 0
+            val fails = ArrayList<String>()
+            for (p in list) {
+                val r = PackagesXml.setGranted(this, target, p, want)
+                if (r.ok) {
+                    ok++
+                    if (want) Store.removeXmlRevoked(this, target, p)
+                    else Store.addXmlRevoked(this, target, p)
+                } else {
+                    fails.add(PkgRepo.permLabel(this, p) + "：" + r.msg)
+                }
+            }
+            ui.post {
+                // 生效前读到的还是旧状态，所以界面上仍显示「授予」——
+                // 上面那条「仍是授予状态」的提示正好用来说这件事
+                draw()
+                if (ok == 0) {
+                    AlertDialog.Builder(this)
+                        .setTitle("没写成")
+                        .setMessage(fails.joinToString("\n\n"))
+                        .setPositiveButton("知道了", null)
+                        .show()
+                } else {
+                    askRestart(ok, fails)
+                }
+            }
+        }
+    }
+
+    private fun askRestart(ok: Int, fails: List<String>) {
+        val sb = StringBuilder()
+        sb.append("已写入 ").append(ok).append(" 项。")
+        sb.append("\n\n改动要等系统重新读一次 packages.xml 才生效：重启手机，或点下面的「软重启框架」。")
+        sb.append("\n\n软重启会结束所有正在运行的应用（约 20 秒），没保存的东西会丢；")
+        sb.append("不着急就点「稍后自己重启」，之后随便重启一次效果一样。")
+        sb.append("\n\n备份：").append(PackagesXml.backupPath())
+        if (fails.isNotEmpty()) sb.append("\n\n未写入：\n").append(fails.joinToString("\n"))
+        AlertDialog.Builder(this)
+            .setTitle("需要重启才生效")
+            .setMessage(sb.toString())
+            .setPositiveButton("软重启框架") { _, _ ->
+                toast("正在重启框架…")
+                Shell.restartFramework()
+            }
+            .setNegativeButton("稍后自己重启", null)
             .show()
     }
 

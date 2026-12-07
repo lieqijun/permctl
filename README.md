@@ -79,10 +79,21 @@ uid 记过的一切都吐出来，其中大半是它没申请过的），要看�
   普通权限也能在本应用里直接改 —— 它们真正的开关是 appop，`pm` 本来就改不动。
   只有三类不在里面：`ACCESS_LOCAL_NETWORK`（系统没给它 appop）、无障碍、通知使用权
   （这两个真正生效的状态存在 secure settings 里，改 appop 不起作用）。
-- **安装时权限就是改不动**。`INTERNET`、`MODIFY_AUDIO_SETTINGS`、`HIGH_SAMPLING_RATE_SENSORS`、
-  `ACCESS_NETWORK_STATE`、`FOREGROUND_SERVICE_*` 这些是普通权限，装的时候系统就给了，
-  没有运行时开关，也没有对应 appop —— root 也关不掉，这是系统设计不是工具没做。
+- **安装时权限默认改不动，但可以「硬改」。** `INTERNET`、`MODIFY_AUDIO_SETTINGS`、
+  `HIGH_SAMPLING_RATE_SENSORS`、`ACCESS_NETWORK_STATE`、`FOREGROUND_SERVICE_*` 这些是普通权限，
+  装的时候系统就给了，没有运行时开关，也没有对应 appop —— `pm` 和 `appops` 都不认。
   界面会直说原因，并在有「真正的闸门」时指出来（例如前台服务·相机受 `CAMERA` 控制）。
+- **要真改，只能动授予记录**：「按应用」→ 点开应用 → 点那条权限 → 「写入撤销」，
+  会把 `/data/system/packages.xml` 里这个包的 `<item name="…" granted="true"/>` 改成 `false`。
+  代价写在按钮旁边：**必须重启（或软重启框架）才生效**，而且**应用升级/重装后系统会按
+  权限等级重新授予**，得再写一次。改过的条目会登记下来，下次打开这个应用时对照真实状态，
+  发现又变回授予了就摆一条「重写」入口。
+- **写系统文件的四条护栏**：原文件先备份到 `/data/local/tmp/permctl/packages.xml.bak`；
+  只改一个属性值（文件长度只允许差 1 字节），不动结构；写盘前用 XML 解析 + `<package>`
+  数量核对校验，不过就一个字都不写；写临时文件 → 对齐 owner/mode/SELinux 标签 →
+  `mv` 原子替换。文件解析失败会让系统认为整份包信息损坏、所有应用的权限记录一起丢，
+  所以这四条一条都不能省。
+- `targetSdk 37`（Android 17）。从 35 起窗口强制边到边，所以界面改成
 - **op 存在性要探，但探测失败不算不存在**。op 名字随系统版本增删，所以用之前先
   `query-op` 探一次；只有输出里明确写了 `unknown operation` 才判定这台机器没有，
   命令本身报错（ROM 差异、SELinux）按「有」处理 —— 否则一堆本来能改的 op 会被误判成
@@ -97,10 +108,13 @@ uid 记过的一切都吐出来，其中大半是它没申请过的），要看�
   真正在用的挤到看不见的地方。想看「申请了但没给」的，勾上「显示未授予权限」。
   搜索时不受这两个过滤限制：明确找一个权限，就算没人用也列出来。
 - **安装时授予的普通权限怎么才能改**：这类权限没有运行时开关，`pm` 和 `appops`
-  都不认。真要拦住它，可行的只有三条 —— 改它背后的那道闸（如果它还有对应 AppOp 或
-  依赖别的运行时权限）、停用/卸载应用、改 APK 的 manifest 重新签名安装。
-  用 root 改 `/data/system/packages.xml` 不建议：应用升级或重装时系统会按权限等级
-  重新算一遍，改了留不住。
+  都不认。想拦行为可以先改它背后的那道闸（如果它还有对应 AppOp 或依赖别的运行时权限），
+  想真的撤掉这条权限就只有写 `/data/system/packages.xml`（本应用内可一键做，见上），
+  或者停用/卸载应用、改 APK 的 manifest 重新签名安装。
+- **软重启 = 杀 system_server**（`kill -9 $(pidof system_server)`）。不用
+  `setprop ctl.restart zygote` 是因为 `ctl.*` 只允许 init 自己写，多数 ROM 连 root
+  也被 SELinux 挡住。软重启会结束所有应用进程，没保存的东西会丢，所以不强制、只在
+  写完记录后问一次。
 - `targetSdk 37`（Android 17）。从 35 起窗口强制边到边，所以界面改成
   NoActionBar + 自绘顶栏，状态栏 / 导航栏 / 输入法的高度由 `Edge.kt` 补 padding，
   不再依赖 ActionBar 自己处理 insets。

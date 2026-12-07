@@ -127,9 +127,10 @@ object PermActions {
         sb.append("\n\n真要改掉它，只有这几条路：")
         sb.append("\n① 它有对应 AppOp 的话，改那条 AppOp（这算「拦行为」，不是「撤权限」）；")
         sb.append("\n② 停用或卸载这个应用；")
-        sb.append("\n③ 改 APK 的 AndroidManifest.xml 去掉这条声明，重新签名安装。")
-        sb.append("\n用 root 直接改 /data/system/packages.xml 里的授予记录不推荐：")
-        sb.append("系统会在应用升级或重装时按权限等级重新算一遍，改了也留不住。")
+        sb.append("\n③ 改 APK 的 AndroidManifest.xml 去掉这条声明，重新签名安装；")
+        sb.append("\n④ 用 root 把 /data/system/packages.xml 里这条授予记录改成未授予 —— ")
+        sb.append("在「按应用」里点开应用、再点这条权限就能写。代价是必须重启才生效，")
+        sb.append("而且应用升级/重装后系统会重新授予，得再写一次。")
         return sb.toString()
     }
 }
