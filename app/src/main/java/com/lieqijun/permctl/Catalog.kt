@@ -287,7 +287,6 @@ object Catalog {
 其他系统权限|ACCESS_LAST_KNOWN_CELL_ID|读取最近小区标识
 其他系统权限|RESTART_PACKAGES|重启其他应用
 其他系统权限|KILL_ALL_BACKGROUND_PROCESSES|结束后台进程
-其他系统权限|RUN_IN_BACKGROUND|后台运行
 其他系统权限|HIDE_OVERLAY_WINDOWS|隐藏其他应用悬浮层
 其他系统权限|GET_PACKAGE_SIZE|计算应用占用空间
 其他系统权限|DELIVER_COMPANION_MESSAGES|发送伴侣消息
@@ -875,8 +874,8 @@ WITH 与
      * 以前直接拿原字符串去 `when`,这些全落进 else 被原样显示，
      * 界面上就出现「使用时允许」这种和菜单里的「仅前台允许」对不上的词。
      *
-     * 中文的判断顺序有讲究：先认「仅前台 / 使用中」，再认「不允许 / 禁止 / 拒绝」，
-     * 最后才认「允许」。否则「使用时允许」会被当成 allow、「不允许」也会被当成 allow。
+     * 中文的判断顺序有讲究：先认「不允许 / 禁止 / 拒绝」，再认「仅前台 / 使用」，
+     * 最后才认「允许」。反过来的话「不允许使用」里含「使用」，会被当成前台允许。
      */
     fun normalizeOpMode(raw: String): String {
         var t = raw.trim()
@@ -891,8 +890,11 @@ WITH 与
             t == "2" || t.startsWith("deny") -> "deny"
             t == "4" || t.startsWith("foreground") -> "foreground"
             t == "3" || t.startsWith("default") -> "default"
+            // 中文这一段的顺序不能动：必须先认「不允许 / 禁止 / 拒绝」，再认「前台 / 使用」。
+            // 反过来的话「不允许使用」里含「使用」，会被当成「仅前台允许」——
+            // 明明是拒绝，界面上却显示成前台允许，是最难自己发现的那种错。
+            t.contains("不允许") || t.contains("禁止") || t.contains("拒绝") || t.contains("禁用") -> "deny"
             t.contains("仅前台") || t.contains("前台") || t.contains("使用") -> "foreground"
-            t.contains("不允许") || t.contains("禁止") || t.contains("拒绝") -> "deny"
             t.contains("忽略") -> "ignore"
             t.contains("允许") -> "allow"
             t.contains("默认") || t.contains("未设置") -> "default"

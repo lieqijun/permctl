@@ -159,6 +159,9 @@ class AppDetailActivity : Activity() {
 
         if (icon != null) {
             b.ivIcon.setImageDrawable(icon)
+            // 上一次读的时候图标没拿到会把这块设成 GONE，这里必须显式改回来 ——
+            // 否则之后图标拿到了也一直不显示，看着像这个应用没有图标
+            b.ivIcon.visibility = View.VISIBLE
         } else {
             b.ivIcon.visibility = View.GONE
         }
@@ -773,7 +776,34 @@ class AppDetailActivity : Activity() {
         }
     }
 
+    /**
+     * 点一行 AppOp。
+     *
+     * 先探一次这条 op 在这台机器上存不存在：op 会随系统版本增删（目录里写着的
+     * 名字，到了新系统上可能根本没有）。不探就直接给选项，用户点完只会看到
+     * 「命令返回成功、状态一点没变」—— 正是那种「点了没反应」。
+     */
     private fun askOp(op: String) {
+        io.execute {
+            val supported = Shell.opSupported(op)
+            ui.post {
+                if (supported) showOpModes(op) else showOpMissing(op)
+            }
+        }
+    }
+
+    private fun showOpMissing(op: String) {
+        AlertDialog.Builder(this)
+            .setTitle("$op · 这台机器上没有")
+            .setMessage(
+                "系统里查不到这条 AppOp（不同 Android 版本的 op 会增删），" +
+                    "所以没法从这里改。目录里的名字是通用写法，实际以系统为准。"
+            )
+            .setPositiveButton("知道了", null)
+            .show()
+    }
+
+    private fun showOpModes(op: String) {
         AlertDialog.Builder(this)
             .setTitle(opTitle(op))
             .setItems(Catalog.OP_MODE_LABELS.toTypedArray()) { _, which ->

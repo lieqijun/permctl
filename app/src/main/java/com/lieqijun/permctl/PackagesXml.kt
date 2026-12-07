@@ -205,7 +205,12 @@ object PackagesXml {
             if (s < 0) return null
             val e = text.indexOf('>', s)
             if (e < 0) return null
-            if (attr(text.substring(s, e + 1), "name") == pkg) return s
+            val tag = text.substring(s, e + 1)
+            if (attr(tag, "name") == pkg) {
+                // `<package … />` 是自闭合的空记录（没有 <perms> 子块）。这时往下找
+                // `<perms>` 会落到**后一个包**的块里，把别人的记录改了 —— 宁可不改。
+                return if (tag.trimEnd().endsWith("/>")) null else s
+            }
             i = e + 1
         }
     }

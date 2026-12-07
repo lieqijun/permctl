@@ -80,15 +80,6 @@ class MainActivity : Activity() {
     /** 上次渲染时 [Dirty.gen] 是多少。回来比一下就知道详情页有没有改过东西 */
     private var seenGen = 0
 
-    /**
-     * 补处理新装应用之后有没有重读过一次。
-     *
-     * 只让它补刷一次：万一某个包因为异常没被写进 known（下次 catchUp 又会被算成
-     * 「新装」），不加这个门就会 refresh → catchUp → refresh 无限套下去，
-     * 每次都是一份几 MB 的 dumpsys。
-     */
-    private var catchRefreshed = false
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         b = ActivityMainBinding.inflate(layoutInflater)
@@ -269,8 +260,11 @@ class MainActivity : Activity() {
 
     /**
      * @param force true 时丢掉缓存重新 `dumpsys package`；false 时用 PkgRepo 里 5 分钟内的快照。
+     * @param auto  true 表示这次是「补处理新装之后」的续读。续读自己不再触发续读，
+     *              递归只有一层 —— 以前用「一辈子只补刷一次」的布尔，第二次装应用
+     *              就不再刷新，界面停在新装之前的数字上。
      */
-    private fun refresh(force: Boolean = false) {
+    private fun refresh(force: Boolean = false, auto: Boolean = false) {
         refreshing = true
         refreshAt = System.currentTimeMillis()
         b.tvStat.text = "读取中…"
@@ -318,8 +312,9 @@ class MainActivity : Activity() {
             if (Catalog.opOnly.isNotEmpty()) {
                 val lists = HashMap<String, List<String>>()
                 for (op in Catalog.opOnly) {
-                    if (!Shell.opSupported(op)) continue
-                    lists[op] = PkgRepo.opAllowPackages(op)
+                    // 这台机器上没有这条 op（系统版本增删过）也要塞一个空表：
+                    // 跳过的话这一行永远是「…」，看起来像一直在读，其实永远读不出东西
+                    lists[op] = if (Shell.opSupported(op)) PkgRepo.opAllowPackages(op) else emptyList()
                 }
                 ui.post {
                     opAllow = lists
@@ -334,13 +329,14 @@ class MainActivity : Activity() {
                 0
             }
             // 补处理动过权限，快照已经被作废，上面刚渲染的那批数字是旧的。
-            // 再走一次 refresh 把真相读回来，只补一次（见 catchRefreshed）。
-            if (caught > 0 && !catchRefreshed) {
-                catchRefreshed = true
+            // 再走一次 refresh 把真相读回来 —— 但只允许「续读一层」：
+            // 万一某个包因为异常没被写进 known（下次 catchUp 又会被算成「新装」），
+            // 不加这个门就会 refresh → catchUp → refresh 无限套下去，每次一份几 MB 的 dumpsys。
+            if (caught > 0 && !auto) {
                 ui.post {
                     toast("补处理了 $caught 个新装应用")
                     // 内部重读，不走 reload() 的重复点击判断
-                    refresh()
+                    refresh(auto = true)
                 }
             } else {
                 ui.post { refreshing = false }

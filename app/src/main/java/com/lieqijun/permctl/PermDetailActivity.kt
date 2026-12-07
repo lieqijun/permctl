@@ -257,7 +257,9 @@ class PermDetailActivity : Activity() {
             sb.append(perm.removePrefix("android.permission."))
             sb.append(" · ").append(list.size).append(" 个应用申请")
         }
-        if (okN > 0) sb.append("，").append(okN).append(" 个允许")
+        // opOnly 那一支上面已经写过「其中 N 个允许」了，这里不能再写一遍 ——
+        // 否则头部会出现「3 个应用设过，其中 3 个允许，3 个允许」
+        if (okN > 0 && !opOnlyMode) sb.append("，").append(okN).append(" 个允许")
         if (fgN > 0) sb.append("，").append(fgN).append(" 个仅前台允许")
         if (askN > 0) sb.append("，").append(askN).append(" 个每次询问")
         if (badN > 0) sb.append("，").append(badN).append(" 个忽略 / 拒绝 / 未授予")

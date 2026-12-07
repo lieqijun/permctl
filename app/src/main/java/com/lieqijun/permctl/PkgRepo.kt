@@ -425,6 +425,7 @@ object PkgRepo {
         // 后面所有缩进更深的 op 行都属于 uid 层。两种都认，否则后者整段被当成
         // 包模式，uid 层设的值在界面上永远是「未设置」。
         var inUidSection = false
+        var uidIndent = -1
         for (raw in text.lineSequence()) {
             if (raw.isBlank()) continue
             val indent = raw.length - raw.trimStart().length
@@ -432,8 +433,13 @@ object PkgRepo {
 
             if (UID_MODE_HEAD_RE.matches(line)) {
                 inUidSection = true
+                uidIndent = indent
                 continue
             }
+            // `Uid mode:` 这一段只有缩进更深的行属于它。回到同级或更浅就说明这一段完了 ——
+            // 少了这句，紧跟在后面的包模式行会被算进 uid 层：包模式那条 `allow`
+            // 会盖掉 uid 层的 `ignore`，界面上又变回「允许」，看起来像没改成功。
+            if (inUidSection && indent <= uidIndent) inUidSection = false
             // 顶格的段标题（`com.foo:` / `Uid 10123:`）意味着上一段结束
             if (indent == 0 && line.endsWith(':')) {
                 inUidSection = false
@@ -481,8 +487,9 @@ object PkgRepo {
         val out = ArrayList<String>()
         for (line in text.lineSequence()) {
             val s = line.trim()
-            // 一行一个包名；表头 / 提示行带空格，跳过
-            if (s.isEmpty() || s.contains(' ') || !s.contains('.')) continue
+            // 一行一个包名；表头 / 提示行（`No operations.`）带空格或标点，跳过。
+            // 不再要求「必须含点号」—— 系统框架包就叫 `android`，没有点
+            if (!SAFE.matches(s)) continue
             out.add(s)
         }
         opAllowCache[op] = out
@@ -514,7 +521,7 @@ object PkgRepo {
             val text = RootShell.run("cmd appops query-op $op $mode").text()
             for (line in text.lineSequence()) {
                 val s = line.trim()
-                if (s.isEmpty() || s.contains(' ') || !s.contains('.')) continue
+                if (!SAFE.matches(s)) continue
                 out[s] = mode
             }
         }
