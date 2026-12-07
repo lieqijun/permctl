@@ -552,7 +552,12 @@ object PkgRepo {
                 val pm = PKG_RE.find(line) ?: continue
                 cur = pm.groupValues[1]
                 // 内层用并发容器：改一项权限时是就地 patch，而另一个线程可能正在遍历
-                out[cur] = ConcurrentHashMap<String, PermState>()
+                //
+                // 用 getOrPut 而不是直接覆盖：同一个包名在输出里会出现不止一次
+                // （`Hidden system packages:` / 逐用户段也打 `Package [x]` 头，
+                // 且这些段里没有 granted 行）。直接赋空表等于把前面已经解析到的
+                // 权限记录整段清掉，界面上就成了「这个系统应用一条权限都没有」。
+                out.getOrPut(cur) { ConcurrentHashMap<String, PermState>() }
                 continue
             }
             val pkg = cur ?: continue

@@ -789,7 +789,9 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this)
             .setTitle(pkg)
             .setMessage(
-                if (inList) "从白名单移出？移出后它会被当成新装应用重新套用规则。"
+                // 移出白名单不会立刻补跑一次规则（那要看它下次算不算「新装」），
+                // 这里别写成「移出就马上重新套用」—— 那种话点完没反应最招人烦
+                if (inList) "从白名单移出？移出后，它下次被当成新装应用时会重新套用规则。"
                 else "加入白名单？白名单里的应用永远不会被新装规则处理。"
             )
             .setPositiveButton(if (inList) "移出" else "加入") { _, _ ->
