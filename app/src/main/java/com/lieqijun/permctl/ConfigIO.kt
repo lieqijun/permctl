@@ -2,6 +2,7 @@ package com.lieqijun.permctl
 
 import android.content.Context
 import android.net.Uri
+import android.provider.OpenableColumns
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -82,11 +83,26 @@ object ConfigIO {
 
     // ---------------- 导入 ----------------
 
+    /** 文件在文件管理器里显示的名字。有些 provider 查不到，就退回 uri 末段 */
+    fun displayName(ctx: Context, uri: Uri): String {
+        try {
+            val proj = arrayOf(OpenableColumns.DISPLAY_NAME)
+            ctx.contentResolver.query(uri, proj, null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (i >= 0) return c.getString(i) ?: ""
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return uri.lastPathSegment ?: ""
+    }
+
     fun read(ctx: Context, uri: Uri): String {
         val input = ctx.contentResolver.openInputStream(uri)
             ?: throw IllegalStateException("拿不到读取通道")
-        // 只读前 512 KB：文件选择器是「所有文件」，选错了可能是个几百 MB 的视频，
-        // 一次性 readBytes() 直接把进程撑爆。配置文件再大也就几十 KB。
+        // 只读前 512 KB：万一挑了个别的 json（或者从别处拷来的大文件），
+        // 一次性 readBytes() 会把进程撑爆。配置文件再大也就几十 KB。
         val limit = 512 * 1024
         return input.use { stream ->
             val buf = ByteArray(limit + 1)

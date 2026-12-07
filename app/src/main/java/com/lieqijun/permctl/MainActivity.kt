@@ -888,9 +888,14 @@ class MainActivity : Activity() {
     private fun importConfig() {
         val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
-            // 不用 application/json：不少文件管理器和网盘会把 .json 报成
-            // application/octet-stream 甚至 text/plain，限定类型就选不到文件了
-            type = "*/*"
+            // 只认 json。除了标准类型，还带上 octet-stream：从电脑拷进来的 .json
+            // 经常被登记成这个，只写 application/json 的话自家导出的文件都选不到。
+            // 真正把关的是选完之后的后缀检查，类型只是让选择器少列一堆无关文件。
+            type = "application/json"
+            putExtra(
+                Intent.EXTRA_MIME_TYPES,
+                arrayOf("application/json", "application/octet-stream")
+            )
         }
         try {
             startActivityForResult(i, REQ_IMPORT)
@@ -933,6 +938,12 @@ class MainActivity : Activity() {
             var loaded: ConfigIO.Loaded? = null
             var err: String? = null
             try {
+                // 只收 .json。类型过滤挡不住所有 provider（有些压根不上报类型），
+                // 后缀是最后一道：选错了文件就在这儿说清楚，别等解析报个看不懂的错。
+                val name = ConfigIO.displayName(this, uri)
+                if (!name.lowercase().endsWith(".json")) {
+                    throw IllegalArgumentException("只能导入 .json 文件（选中的是「$name」）")
+                }
                 val l = ConfigIO.parse(ConfigIO.read(this, uri))
                 // 「撤销某个权限」这条规则只对 dangerous 权限有意义，别的 `pm revoke` 会直接拒绝。
                 // 从别的机器导进来的文件可能带着这种规则，留着它只会变成一行写着
