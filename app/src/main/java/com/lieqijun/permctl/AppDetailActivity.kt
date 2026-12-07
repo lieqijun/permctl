@@ -12,6 +12,7 @@ import android.os.Looper
 import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
+import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -38,6 +39,15 @@ class AppDetailActivity : Activity() {
 
     /** 是否连「这个应用没申请对应权限」的 AppOp 也列出来，默认关 */
     private var allOps = false
+
+    /**
+     * 「厂商 / 第三方权限」那一段是否展开，默认折叠。
+     *
+     * 存在 Activity 的字段里而不是 Store：它是「这一次查看时的视图状态」，
+     * 不是跨应用、跨时段的偏好 —— 换个应用默认还是折起来更干净。
+     * 页面内重绘（搜索、改完刷新）都复用它，所以不会莫名其妙自己弹回折叠。
+     */
+    private var vendorOpen = false
 
     /** 最近一次读到的数据。搜索、切「显示全部」都拿它重绘，不重新跑 root 命令 */
     private var loaded = false
@@ -261,15 +271,28 @@ class AppDetailActivity : Activity() {
             ) { askPermActions(name, can, op) }
         }
 
-        // 厂商 / 第三方权限单独一段：它们不是系统权限，也基本没有开关，
-        // 摆在这儿是为了「申请了什么都看得见」，而不是混进上面那堆里制造噪音
+        // 厂商 / 第三方权限单独一段，默认折叠：它们不是系统权限、也基本没有开关，
+        // 折起来既不占屏幕，又不会让人以为「列表里混进了一堆奇怪的东西」。
+        // 搜索时强制展开 —— 用户正在找东西，把命中项藏在折叠区里等于没找到。
         if (vendorPerms.isNotEmpty()) {
+            val searching = q.isNotEmpty()
+            val open = searching || vendorOpen
             section(
                 b.llPerms,
                 "厂商 / 第三方权限（${vendorPerms.size}）",
-                "不是 Android 自带权限：由别的包（框架或应用）定义，本应用在清单里申请了它们"
+                if (open) {
+                    "不是 Android 自带权限：由别的包（框架或应用）定义，本应用在清单里申请了它们"
+                } else {
+                    "不是 Android 自带权限：由别的包定义，本应用申请了它们 · 点这一行展开"
+                },
+                expanded = open,
+                onToggle = if (searching) null else {
+                    { vendorOpen = !vendorOpen; draw() }
+                }
             )
-            for (name in vendorPerms) vendorRow(name)
+            if (open) {
+                for (name in vendorPerms) vendorRow(name)
+            }
         }
 
         // ---- AppOps ----
@@ -370,15 +393,49 @@ class AppDetailActivity : Activity() {
      * 权限段里的小标题（系统权限 / 厂商第三方权限）。
      *
      * 用和页面顶部同样的 header 底色，让它看起来是「分组」而不是「一行数据」。
+     *
+     * 传了 [onToggle] 就是可折叠的：整条标题（含说明）都能点，右侧「展开 ▸ / 收起 ▾」。
+     * 用文字而不是图标资源 —— 这个 APK 不带多余 drawable，两个字符在各家 ROM 字体里都能渲染。
      */
-    private fun section(container: LinearLayout, title: String, sub: String) {
+    private fun section(
+        container: LinearLayout,
+        title: String,
+        sub: String,
+        expanded: Boolean = true,
+        onToggle: (() -> Unit)? = null
+    ) {
         val d = resources.displayMetrics.density
-        val head = TextView(this)
-        head.text = title
-        head.textSize = 12f
-        head.setTextColor(getColor(R.color.text_primary))
+
+        val head = LinearLayout(this)
+        head.orientation = LinearLayout.HORIZONTAL
+        head.gravity = Gravity.CENTER_VERTICAL
         head.setBackgroundColor(getColor(R.color.header_bg))
         head.setPadding((16 * d).toInt(), (10 * d).toInt(), (16 * d).toInt(), 0)
+        if (onToggle != null) {
+            head.isClickable = true
+            head.setOnClickListener { onToggle() }
+        }
+
+        val label = TextView(this)
+        label.text = title
+        label.textSize = 12f
+        label.setTextColor(getColor(R.color.text_primary))
+        head.addView(
+            label,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        )
+
+        if (onToggle != null) {
+            // 「展开 ▸ / 收起 ▾」写全，而不是只放一个箭头：
+            // 光一个 ▸ 有人读成「菜单」，写成字就不用猜了
+            val arrow = TextView(this)
+            arrow.text = if (expanded) "收起 ▾" else "展开 ▸"
+            arrow.textSize = 12f
+            arrow.setTextColor(getColor(R.color.accent))
+            val pad = (10 * d).toInt()
+            arrow.setPadding(pad, 0, 0, 0)
+            head.addView(arrow)
+        }
         container.addView(head)
 
         val tail = TextView(this)
