@@ -856,8 +856,17 @@ class MainActivity : Activity() {
         }
 
         when (n) {
-            1 -> renderPerms()
-            2 -> renderNewPerms()
+            // 标题上的「· N 个应用」是「按应用」页的筛选结果，切到别的页还挂着
+            // 就会变成「按权限页顶上写着 1 个应用」，看着像数错了
+            0 -> renderApps()
+            1 -> {
+                b.tvTitle.text = "权限台"
+                renderPerms()
+            }
+            2 -> {
+                b.tvTitle.text = "权限台"
+                renderNewPerms()
+            }
         }
     }
 
