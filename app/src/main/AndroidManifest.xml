@@ -31,12 +31,16 @@
             android:exported="false"
             android:label="@string/title_perm_detail" />
 
-        <!-- 新装应用：PACKAGE_ADDED 属于豁免隐式广播限制的那批，manifest 注册就能收到 -->
+        <!-- 新装 / 卸载应用：PACKAGE_ADDED 和 PACKAGE_REMOVED 属于豁免隐式广播限制的那批，
+             manifest 注册就能收到。卸载那条用来把包名从 known 里清掉，
+             否则「卸载 → 重装」会被当成已经处理过，新装规则不生效 -->
         <receiver
             android:name=".InstallReceiver"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.PACKAGE_ADDED" />
+                <action android:name="android.intent.action.PACKAGE_REMOVED" />
+                <action android:name="android.intent.action.PACKAGE_FULLY_REMOVED" />
                 <data android:scheme="package" />
             </intent-filter>
         </receiver>

@@ -80,6 +80,18 @@ object Store {
 
     fun saveKnown(c: Context, set: Set<String>) = putSet(c, K_KNOWN, set)
 
+    /**
+     * 应用被卸载时把它从 known 里去掉。
+     *
+     * 不清理的话「卸载 → 重装」会失效：重装后包名还在 known 里，
+     * [Policy.applyNew] 认为「这个包已经自动套过一次」直接返回，
+     * 新装规则一条都不生效，用户只会觉得规则时灵时不灵。
+     */
+    fun removeKnown(c: Context, pkg: String) {
+        val set = known(c)
+        if (set.remove(pkg)) saveKnown(c, set)
+    }
+
     fun whitelist(c: Context): MutableSet<String> = getSet(c, K_WL)
 
     fun saveWhitelist(c: Context, set: Set<String>) = putSet(c, K_WL, set)

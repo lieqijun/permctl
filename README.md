@@ -16,8 +16,9 @@ AppOps，逐项改。长按应用可加入白名单（白名单里的应用永�
 
 **按权限** — 按分组列出权限目录里的每一项，显示「几个应用持有」。点进去看持有者，可单个撤或全部撤。
 
-**新装默认** — 规则列表。新增规则时选一个权限（撤销）或一个 AppOps（忽略 / 拒绝 / 仅前台），
-之后新装的应用会自动按规则收紧。
+**新装权限** — 把所有「管得动」的权限摊成一张表，每行显示新装应用时的动作，默认全是
+「不修改」。点一行可改成撤销 / 忽略 / 拒绝 / 仅前台，之后新装的应用会自动按规则收紧。
+只有 AppOps、没有对应权限的那几项（剪贴板、后台运行）单独列在最后。
 
 ## 新装规则怎么生效
 
@@ -26,13 +27,15 @@ AppOps，逐项改。长按应用可加入白名单（白名单里的应用永�
 1. `PACKAGE_ADDED` 广播（豁免隐式广播限制，manifest 注册就能收到）
 2. 每次打开 app 时回补扫描，补上被强制停止期间漏掉的
 
-四条必须守住的约束，代码里都实现了：
+五条必须守住的约束，代码里都实现了：
 
 - **只收紧，不授权**。规则动作只有 revoke / ignore / deny / foreground，没有 grant。
   规则写错最坏是某个应用缺权限，而不是一批应用被静默授权。
 - **跳过更新**。`EXTRA_REPLACING=true` 直接返回，否则每次应用更新都会把用户手动给的权限撤一遍。
 - **每个包只自动套一次**。记在 `known` 里，之后用户手动改的不再被覆盖。
+- **卸载时清掉 `known`**。不清的话「卸载 → 重装」会被当成已经处理过，规则一条都不生效。
 - **首次启动不套用**。第一次运行只把当时的包名记成基线，规则从下一个新装开始生效。
+
 
 「应用到已装应用」是手动触发的，会先试算并列出将改动的项，确认后才执行。
 
@@ -45,6 +48,10 @@ AppOps，逐项改。长按应用可加入白名单（白名单里的应用永�
   读一遍真相再刷新界面，不靠返回码判断。
 - **常驻 root shell**（移植自 GcmWatch）：命令写进 shell 的 stdin，用哨兵行取回退出码。
   批量改几十项时，单条成本从「一次进程创建」降到「一次管道写入」。会话异常自动退回一次性 su。
+  输出缓冲是原地查找的：只从上次扫到的位置往后找哨兵，只切出命令输出那一段 ——
+  `dumpsys package` 有四五 MB，以前每轮都整份复制再从 0 扫，是 O(n²)。
+- **界面线程不做 binder**：权限清单、每个权限「能不能改」、应用名和图标，全部在
+  后台线程算好放进缓存，主线程只做渲染。
 - **纯 framework，无 AndroidX**，APK 几百 KB。
 
 ## 已知边界
@@ -71,7 +78,7 @@ CI 全自动（`.github/workflows/build.yml`）：
 
 ```
 app/src/main/java/com/lieqijun/permctl/
-    MainActivity.kt          四个页签：按应用 / 按权限 / 新装默认 / 日志
+    MainActivity.kt          三个页签：按应用 / 按权限 / 新装权限
     AppDetailActivity.kt     单个应用的权限与 AppOps
     PermDetailActivity.kt    单个权限的持有者
     RootShell.kt             常驻 root shell + 一次性 su 兜底
@@ -80,6 +87,6 @@ app/src/main/java/com/lieqijun/permctl/
     Policy.kt                新装规则引擎
     Store.kt                 规则、日志、已知包名、白名单
     Catalog.kt               权限与 AppOps 的中文目录
-    InstallReceiver.kt       PACKAGE_ADDED
+    InstallReceiver.kt       PACKAGE_ADDED / PACKAGE_REMOVED
     RowAdapter.kt            所有列表共用的适配器
 ```
