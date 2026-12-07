@@ -51,6 +51,9 @@ class MainActivity : Activity() {
     @Volatile
     private var manageableSet: Set<String> = emptySet()
 
+    /** 上次渲染时 [Dirty.gen] 是多少。回来比一下就知道详情页有没有改过东西 */
+    private var seenGen = 0
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         b = ActivityMainBinding.inflate(layoutInflater)
@@ -158,9 +161,10 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        if (Dirty.changed) {
-            Dirty.changed = false
-            // 详情页改完已经回读过那几个包，缓存是准的，这里命中缓存就能秒回
+        // 比代数而不是布尔：从应用详情跳到按权限详情连着改了几处，再退回来，
+        // 只要代数变了就重读一次 —— 缓存里那几个包详情页已经回读过，命中即秒回
+        if (seenGen != Dirty.gen) {
+            seenGen = Dirty.gen
             if (rootOk) refresh()
         }
     }

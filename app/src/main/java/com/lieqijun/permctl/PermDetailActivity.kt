@@ -62,6 +62,9 @@ class PermDetailActivity : Activity() {
     private val selected = LinkedHashSet<String>()
     private var selectMode = false
 
+    /** 第一次 onResume 是 onCreate 带出来的，不该再读一遍 */
+    private var firstResume = true
+
     private class Row(
         val pkg: String,
         val label: String,
@@ -114,6 +117,19 @@ class PermDetailActivity : Activity() {
             if (selectMode) batchAction() else selectAll()
         }
 
+        load()
+    }
+
+    /**
+     * 从别处回来时重读。这个页面能跳出去的地方：非运行时权限点「打开系统设置页」，
+     * 在系统里改完回来，不重读就还是离开前那份状态。
+     */
+    override fun onResume() {
+        super.onResume()
+        if (firstResume) {
+            firstResume = false
+            return
+        }
         load()
     }
 
@@ -202,26 +218,23 @@ class PermDetailActivity : Activity() {
     }
 
     /**
-     * 排序档位。必须和 [badgeOf] 显示的状态一致 —— 徽标写着「忽略」的行
-     * 就不能排在「允许」那一档里，否则整列看起来就是没排序。
+     * 排序档位。和徽标同源，都来自 [PermActions.effective] ——
+     * 徽标写着「忽略」的行绝不会排在「允许」那一档里。
      *
-     * 四个档位，一个档位只对应一种状态。以前把「每次询问」和「仅前台允许」
-     * 塞进同一档（标题「待询问 / 仅前台」），等于把两种状态混成一堆 ——
-     * 用户看到的就是「允许和每次询问凑在一起」。
+     * 以前这里自己判一遍 `mode`、`badgeOf` 又判一遍，还各有一套「default 算什么」：
+     * rank 把 default 当最紧的一档，badge 却因为 when 落空显示成权限状态，
+     * 结果就是「徽标写允许、行却被排到忽略那一堆」。
      *
-     * 0 = 允许
-     * 1 = 仅前台允许
-     * 2 = 每次询问（用户还没表过态）
-     * 3 = 忽略 / 拒绝 / 未设置
+     * 0 = 允许　1 = 仅前台允许　2 = 每次询问　3 = 忽略 / 拒绝 / 未授予
      */
-    private fun rank(r: Row): Int = when {
-        r.mode == "foreground" -> 1
-        r.mode == "ignore" || r.mode == "deny" || r.mode == "default" -> 3
-        r.mode == "allow" -> 0
-        r.state?.granted == true -> 0
-        r.state != null && !r.state.decided -> 2
-        else -> 3
-    }
+    private fun rank(r: Row): Int = PermActions.rank(effOf(r))
+
+    /**
+     * 这一行的实际生效状态。opOnly 那一组（剪贴板这类）没有权限这道门，
+     * 状态完全由 op 决定；普通权限组则是「权限 + op」两道门一起判。
+     */
+    private fun effOf(r: Row): PermActions.Eff =
+        PermActions.effective(r.mode, r.state, hasPerm = !opOnlyMode)
 
     private fun render(list: List<Row>) {
         rows = list
@@ -229,10 +242,10 @@ class PermDetailActivity : Activity() {
         if (selected.isEmpty()) selectMode = false
 
         // 四个档位的数量，和列表的排序档位一一对应，这样「为什么这么排」看得见
-        val okN = list.count { rank(it) == 0 }
-        val fgN = list.count { rank(it) == 1 }
-        val askN = list.count { rank(it) == 2 }
-        val badN = list.count { rank(it) == 3 }
+        val okN = list.count { rank(it) == PermActions.R_ALLOW }
+        val fgN = list.count { rank(it) == PermActions.R_FOREGROUND }
+        val askN = list.count { rank(it) == PermActions.R_ASK }
+        val badN = list.count { rank(it) == PermActions.R_OFF }
         val sb = StringBuilder()
         sb.append(permLabelText).append('\n')
         if (opOnlyMode) {
@@ -244,7 +257,7 @@ class PermDetailActivity : Activity() {
         if (okN > 0) sb.append("，").append(okN).append(" 个允许")
         if (fgN > 0) sb.append("，").append(fgN).append(" 个仅前台允许")
         if (askN > 0) sb.append("，").append(askN).append(" 个每次询问")
-        if (badN > 0) sb.append("，").append(badN).append(" 个忽略或拒绝")
+        if (badN > 0) sb.append("，").append(badN).append(" 个忽略 / 拒绝 / 未授予")
 
         val hints = ArrayList<String>()
         hints.add("允许排最上面")
@@ -322,23 +335,16 @@ class PermDetailActivity : Activity() {
 
     /** 分档标题。数量和上面的统计一致，一档只写一种状态 */
     private fun tierTitle(rk: Int): String = when (rk) {
-        0 -> "允许（${rows.count { rank(it) == 0 }}）"
-        1 -> PermActions.T_FOREGROUND + "（${rows.count { rank(it) == 1 }}）"
-        2 -> PermActions.T_ASK + "（${rows.count { rank(it) == 2 }}）"
-        else -> "忽略 / 拒绝 / 未设置（${rows.count { rank(it) == 3 }}）"
+        PermActions.R_ALLOW -> PermActions.T_ALLOW + "（${rows.count { rank(it) == rk }}）"
+        PermActions.R_FOREGROUND -> PermActions.T_FOREGROUND + "（${rows.count { rank(it) == rk }}）"
+        PermActions.R_ASK -> PermActions.T_ASK + "（${rows.count { rank(it) == rk }}）"
+        else -> "忽略 / 拒绝 / 未授予（${rows.count { rank(it) == rk }}）"
     }
 
-    /** 徽标显示「实际生效的状态」，appop 优先于权限授予状态；文字与动作选项一致 */
-    private fun badgeOf(r: Row): Pair<String, Int> = when (r.mode) {
-        "allow" -> PermActions.T_ALLOW to getColor(R.color.warn)
-        "ignore" -> PermActions.T_IGNORE to getColor(R.color.ok)
-        "deny" -> PermActions.T_DENY to getColor(R.color.bad)
-        "foreground" -> PermActions.T_FOREGROUND to getColor(R.color.accent)
-        else -> Catalog.permStateText(r.state) to when {
-            r.state?.granted == true -> getColor(R.color.warn)
-            r.state != null && !r.state.decided -> getColor(R.color.accent)
-            else -> getColor(R.color.neutral)
-        }
+    /** 徽标显示「实际生效的状态」：权限和 AppOp 同源判定，和应用详情一字不差 */
+    private fun badgeOf(r: Row): Pair<String, Int> {
+        val e = effOf(r)
+        return e.label to PermActions.colorOf(this, e.lv)
     }
 
     // ---------------- 多选 ----------------
@@ -448,10 +454,15 @@ class PermDetailActivity : Activity() {
             if (o.isNotEmpty()) {
                 // 「每次询问」也会把 op 拨回 default，所以缓存一律要作废
                 PkgRepo.invalidateOp(o)
-                if (key != "ask") {
+                // 「每次询问」「恢复默认」都会把 op 拨回 default，
+                // 而 opModes 不收 default（等于没设），所以这两种没法这样核验
+                if (key != "ask" && key != "default") {
                     val want = if (key == "op_allow") "allow" else key
                     val now = PkgRepo.opModes(o, force = true)
-                    rejected = pkgs.count { pkg -> now[pkg] != null && now[pkg] != want }
+                    // opModes 不再收 default（那等于「没设」），所以「查不到这个人」
+                    // 就是「模式没变成想要的样子」；整个查询为空时不下结论，
+                    // 否则一次命令失败会把所有应用都报成「系统没接受」
+                    if (now.isNotEmpty()) rejected = pkgs.count { now[it] != want }
                 }
             }
 
@@ -461,7 +472,7 @@ class PermDetailActivity : Activity() {
             PkgRepo.refreshPackages(pkgs)
 
             val what = PermActions.text(key)
-            Dirty.changed = true
+            Dirty.mark()
             ui.post {
                 val tail = if (rejected > 0) {
                     "，其中 $rejected 个系统没接受这条 AppOp（这类权限实际由运行时权限控制）"

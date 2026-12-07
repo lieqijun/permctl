@@ -68,19 +68,98 @@ object PermActions {
         else -> key
     }
 
+    // ---------------- 实际生效的状态 ----------------
+
+    /** 一行实际生效的状态档。排序和配色都以它为准，两个页面才能对得上 */
+    enum class Lv { ALLOW, FOREGROUND, ASK, OFF, NONE }
+
+    class Eff(val label: String, val lv: Lv)
+
+    const val R_ALLOW = 0
+    const val R_FOREGROUND = 1
+    const val R_ASK = 2
+    const val R_OFF = 3
+
+    /**
+     * 「权限 + 对应 AppOp」合起来看，现在到底是什么状态。
+     *
+     * 这是两个页面「不同步」的根因修复。原来两边各算一套：应用详情的权限行只看
+     * `dumpsys` 里的 granted，按权限页的徽标以 AppOp 优先 —— 于是同一条权限，
+     * 应用详情写「允许」、按权限页写「忽略」，站在同一个应用上看就是两边打架。
+     *
+     * 现在两边都走这里，判据按两道门**先后顺序**来，而不是「谁看着更严就用谁」：
+     *
+     *  1. AppOp 被设成忽略 / 拒绝 → 就是忽略 / 拒绝。系统查权限之前先查 op，
+     *     这条一旦关掉，权限给没给都没用；
+     *  2. 权限没授予 → 拒绝（用户表过态）或每次询问。这时 op 是 allow 也没意义：
+     *     权限检查在前，应用根本走不到 op 那一步 —— 只按 op 显示「允许」就是假象；
+     *  3. 权限已授予 → 再看 op：foreground 就是仅前台允许，其余都是允许。
+     *
+     * @param mode    对应 AppOp 的当前模式，`""` 表示没有对应 op 或这台机器上没有记录
+     * @param state   权限授予状态；`null` 表示系统里查不到这条权限的记录
+     * @param hasPerm 这一行有没有「权限」这道门。剪贴板这类只有 op 的传 false，
+     *                这时状态完全由 op 决定，不会因为 state 为 null 就显示「未设置」
+     * @param absent  查不到状态时用的文案（安装时权限被撤掉后整条会消失）
+     */
+    fun effective(
+        mode: String,
+        state: PermState?,
+        hasPerm: Boolean = true,
+        absent: String = T_UNSET
+    ): Eff {
+        val ow = Catalog.normalizeOpMode(mode)
+        if (ow == "ignore") return Eff(T_IGNORE, Lv.OFF)
+        if (ow == "deny") return Eff(T_DENY, Lv.OFF)
+
+        if (hasPerm) {
+            if (state == null) return Eff(absent, Lv.NONE)
+            if (!state.granted) {
+                return if (state.decided) Eff(T_DENY, Lv.OFF) else Eff(T_ASK, Lv.ASK)
+            }
+            if (ow == "foreground") return Eff(T_FOREGROUND, Lv.FOREGROUND)
+            return if (state.oneTime) Eff(T_ONCE, Lv.ALLOW) else Eff(T_ALLOW, Lv.ALLOW)
+        }
+        return when (ow) {
+            "allow" -> Eff(T_ALLOW, Lv.ALLOW)
+            "foreground" -> Eff(T_FOREGROUND, Lv.FOREGROUND)
+            else -> Eff(absent, Lv.NONE)
+        }
+    }
+
+    /** 档位 → 排序序号。允许在最上面，未设置垫底 */
+    fun rank(lv: Lv): Int = when (lv) {
+        Lv.ALLOW -> R_ALLOW
+        Lv.FOREGROUND -> R_FOREGROUND
+        Lv.ASK -> R_ASK
+        else -> R_OFF
+    }
+
+    /** 档位 → 徽标颜色。和 [effective] 放在一起，免得两个页面各配一套色 */
+    fun colorOf(ctx: Context, lv: Lv): Int = when (lv) {
+        Lv.ALLOW -> ctx.getColor(R.color.warn)
+        Lv.FOREGROUND, Lv.ASK -> ctx.getColor(R.color.accent)
+        Lv.OFF -> ctx.getColor(R.color.ok)
+        Lv.NONE -> ctx.getColor(R.color.neutral)
+    }
+
     /**
      * 真正执行。返回是否「至少有一条命令成功」——注意 `pm` / `appops` 失败时
      * 也常常返回 0，所以调用方一律要重读真相，别把这个返回值当结论。
      *
-     * 两个刻意的处理：
+     * 三个刻意的处理：
      *
-     *  1. 运行时权限 + 忽略/拒绝/仅前台：**同时撤销运行时权限**。
+     *  1. 运行时权限 + 忽略/拒绝：**同时撤销运行时权限**。
      *     AppOp 只是权限的附属开关，很多系统版本在权限检查里根本不看它
      *     （蓝牙广播、附近 Wi-Fi 设备这类就是典型：`appops set ignore` 之后
      *     应用照样能广播），要真的拦住只能把权限撤掉。撤销会结束目标进程，
      *     这是系统行为。
-     *  2. 「每次询问」也要把 AppOp 拨回默认。否则之前设成「忽略」的那条还挂着，
-     *     权限清成未决定、AppOp 仍然拦着，界面上「每次询问」等于没生效。
+     *  2. 「仅前台允许」反而要保证权限在。以前这里和忽略/拒绝一样顺手撤销，
+     *     结果选完「仅前台允许」，权限没了、徽标变成「拒绝」—— 选项和结果对不上。
+     *     前台的「允许」也是允许，前提是权限本身授予着。
+     *  3. 「恢复默认」只把 op 拨回默认，**不动权限**。它的意思是「这条 op 交给系统决定」，
+     *     不是「撤销权限」；以前顺手撤了，用户点完看到权限也没了，只会以为点错了。
+     *     「每次询问」则相反：权限要清回未决定、op 也要拨回默认，否则之前设成
+     *     「忽略」的那条还挂着，界面上「每次询问」等于没生效。
      */
     fun apply(pkg: String, perm: String, op: String, canPerm: Boolean, key: String): Boolean {
         return when (key) {
@@ -100,14 +179,20 @@ object PermActions {
                 if (op.isNotEmpty()) ok = Shell.setOp(pkg, op, "default") || ok
                 ok
             }
-            else -> {
+            "foreground" -> {
                 if (op.isEmpty()) return false
-                var ok = Shell.setOp(pkg, op, key)
-                if (canPerm && key != "allow") {
-                    ok = Shell.setPerm(pkg, perm, false) || ok
-                }
+                var ok = Shell.setOp(pkg, op, "foreground")
+                if (canPerm) ok = Shell.setPerm(pkg, perm, true) || ok
                 ok
             }
+            "ignore", "deny", "default" -> {
+                if (op.isEmpty()) return false
+                var ok = Shell.setOp(pkg, op, key)
+                // 忽略/拒绝是收紧，权限一起撤掉；恢复默认只动 op
+                if (canPerm && key != "default") ok = Shell.setPerm(pkg, perm, false) || ok
+                ok
+            }
+            else -> false
         }
     }
 

@@ -45,6 +45,9 @@ class AppDetailActivity : Activity() {
     private var curPerms: Map<String, PermState> = emptyMap()
     private var curOps: Map<String, String> = emptyMap()
 
+    /** 第一次 onResume 是 onCreate 带出来的，不该再读一遍 */
+    private var firstResume = true
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         b = ActivityAppDetailBinding.inflate(layoutInflater)
@@ -73,6 +76,25 @@ class AppDetailActivity : Activity() {
         }
 
         b.btnRevokeAll.setOnClickListener { confirmRevokeAll() }
+        reload()
+    }
+
+    /**
+     * 从别处回来时重读一遍。
+     *
+     * 这个页面能跳出去的地方不少：「打开实际权限」（跳到按权限详情改 op）、
+     * 系统设置页（改完系统开关）、软重启后自己回来。这些改动都不会经过本页面，
+     * 不重读就一直是离开前那份旧状态 —— 用户看到的正是「按权限里改了，
+     * 按应用里还是老的」。
+     *
+     * 第一次 onResume 紧跟 onCreate 的那次 reload，跳过，别重复跑一遍 root 命令。
+     */
+    override fun onResume() {
+        super.onResume()
+        if (firstResume) {
+            firstResume = false
+            return
+        }
         reload()
     }
 
@@ -153,6 +175,11 @@ class AppDetailActivity : Activity() {
         /** 这条 op 是不是这个应用「用得上」的：没有对应权限的（剪贴板等）一律算 */
         fun relevant(op: String): Boolean {
             val p = Catalog.opPermHint[op] ?: return true
+            // 已经被显式设过的（忽略 / 拒绝 / 仅前台 / 允许）一定列出来。
+            // 只按「有没有申请这条权限」过滤的话，会有一些应用在按权限页能查到、
+            // 在应用详情里却翻不到 —— 两个页面看起来就是不同步
+            val m = curOps[op] ?: ""
+            if (m.isNotEmpty() && m != "default") return true
             return permSet.contains(p)
         }
 
@@ -198,18 +225,24 @@ class AppDetailActivity : Activity() {
             // 普通权限 / 签名权限 `pm` 改不动，但很多是「权限 + AppOp 双闸门」，
             // 真正的开关是 appop（悬浮窗、使用情况、修改系统设置、管理全部文件…）
             val op = Catalog.permToOp[name]
+            // 这条权限对应的 AppOp 现在是什么模式。权限和 AppOp 是两道门，
+            // 只看 granted 会把「权限还开着、AppOp 已经拦掉」的应用显示成「允许」——
+            // 按权限页那边是以 AppOp 优先的，两边就对不上了。统一问 [PermActions.effective]。
+            val mode = if (op != null) curOps[op] ?: "" else ""
+            val eff = PermActions.effective(
+                mode,
+                st,
+                hasPerm = true,
+                absent = if (!can) "未授予" else PermActions.T_UNSET
+            )
             addRow(
                 container = b.llPerms,
                 title = PkgRepo.permLabel(this, name),
-                sub = permSub(name, can, op),
+                sub = permSub(name, can, op, mode),
                 // 安装时授予的权限被撤掉之后，dumpsys 里这条就整个消失了（不是
                 // granted=false），所以查不到状态要按「未授予」说，而不是「未设置」
-                state = if (st == null && !can) "未授予" else Catalog.permStateText(st),
-                color = when {
-                    st?.granted == true -> getColor(R.color.warn)
-                    st?.decided == false -> getColor(R.color.accent)
-                    else -> getColor(R.color.neutral)
-                }
+                state = eff.label,
+                color = PermActions.colorOf(this, eff.lv)
             ) { askPermActions(name, can, op) }
         }
 
@@ -243,17 +276,26 @@ class AppDetailActivity : Activity() {
         }
         for (op in all) {
             val mode = curOps[op] ?: ""
+            // 副标题带上它挂在哪个权限上：AppOps 段和上面的权限段是同一套开关的
+            // 两个视角，不写出来就永远对不上号（「这两行说的是不是一件事？」）
+            val gated = Catalog.opPermHint[op]
+            val gatedOk = gated == null || curPerms[gated]?.granted == true
+            val sub = when {
+                gated == null -> "$op · 没有对应的 Android 权限"
+                gatedOk -> "$op · 对应「" + PkgRepo.permLabel(this, gated) + "」"
+                // 权限那道门关着，op 设成什么应用都用不上 —— 直说，
+                // 免得以为「这里设了允许，上面那条权限也会跟着变」
+                else -> "$op · 对应「" + PkgRepo.permLabel(this, gated) + "」，权限未授予"
+            }
+            // 徽标和颜色与权限行同一套判据（同样走 effective），
+            // 两边显示同一个模式时文字和颜色必定一致
+            val eff = PermActions.effective(mode, null, hasPerm = false)
             addRow(
                 container = b.llOps,
                 title = opTitle(op),
-                sub = op,
-                state = if (mode.isEmpty()) PermActions.T_UNSET else Catalog.opStateText(mode),
-                color = when (mode) {
-                    "allow" -> getColor(R.color.warn)
-                    "ignore", "deny" -> getColor(R.color.ok)
-                    "foreground" -> getColor(R.color.accent)
-                    else -> getColor(R.color.neutral)
-                }
+                sub = sub,
+                state = eff.label,
+                color = PermActions.colorOf(this, eff.lv)
             ) { askOp(op) }
         }
     }
@@ -359,9 +401,14 @@ class AppDetailActivity : Activity() {
     }
 
     /**
-     * 权限行的副标题：一眼看出这条权限靠什么开关，以及为什么改不动。
+     * 权限行的副标题：一眼看出这条权限靠什么开关、为什么改不动，
+     * 以及 AppOp 那道门现在是开是关。
+     *
+     * 最后一段是这次补的：徽标写「忽略」而副标题只写「运行时权限 + AppOp」，
+     * 看不出「忽略」是从哪儿来的；把 op 的取值写出来，权限和 AppOp 两条门
+     * 各自什么状态就一目了然了。
      */
-    private fun permSub(name: String, can: Boolean, op: String?): String {
+    private fun permSub(name: String, can: Boolean, op: String?, mode: String): String {
         val short = name.removePrefix("android.permission.")
         val gated = Catalog.gatedBy[short]
         val tail = when {
@@ -373,7 +420,8 @@ class AppDetailActivity : Activity() {
                 "控制"
             else -> " · 安装时授予，命令改不动"
         }
-        return short + tail
+        val opText = if (op == null || mode.isEmpty()) "" else " · AppOp " + Catalog.opStateText(mode)
+        return short + tail + opText
     }
 
     /**
@@ -556,7 +604,7 @@ class AppDetailActivity : Activity() {
             if (op != null) PkgRepo.invalidateOp(op)
             // 回读真相再刷新：pm / appops 失败时也常返回 0，只有重读才知道成没成
             PkgRepo.refreshPackages(listOf(target))
-            Dirty.changed = true
+            Dirty.mark()
             reload()
         }
     }
@@ -570,7 +618,7 @@ class AppDetailActivity : Activity() {
                 io.execute {
                     Shell.setOp(target, op, mode)
                     PkgRepo.invalidateOp(op)
-                    Dirty.changed = true
+                    Dirty.mark()
                     reload()
                 }
             }
@@ -596,7 +644,7 @@ class AppDetailActivity : Activity() {
                         }
                     }
                     PkgRepo.refreshPackages(listOf(target))
-                    Dirty.changed = true
+                    Dirty.mark()
                     ui.post {
                         if (n > 0) toast("已撤销 $n 项")
                         reload()

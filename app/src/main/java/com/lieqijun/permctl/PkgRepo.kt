@@ -409,6 +409,10 @@ object PkgRepo {
         }
         val out = HashMap<String, String>()
         for (mode in OP_QUERY_MODES) {
+            // `default` 不收。它的意思是「这条 op 没设过 / 被恢复成默认」，
+            // 和应用详情里读不到记录是同一件事；留在表里会让按权限页把这些应用
+            // 算成「有设置」，徽标却只能显示「恢复默认」，和「未设置」自相矛盾。
+            if (mode == "default") continue
             val text = RootShell.run("cmd appops query-op $op $mode").text()
             for (line in text.lineSequence()) {
                 val s = line.trim()
