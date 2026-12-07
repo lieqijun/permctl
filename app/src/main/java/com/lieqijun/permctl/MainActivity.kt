@@ -2,6 +2,7 @@ package com.lieqijun.permctl
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
@@ -845,6 +846,18 @@ class MainActivity : Activity() {
     }
 
     private fun selectTab(n: Int) {
+        // 切页时把焦点和输入法一起收掉。
+        //
+        // 三个页签是三个并存的 View，只是切换 visibility —— 上一页的搜索框还留着焦点，
+        // 输入法就赖在屏幕上不走，切到「按权限」后半个屏幕被键盘盖住，
+        // 而且那时并没有任何输入框在等输入。
+        currentFocus?.clearFocus()
+        try {
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
+            imm.hideSoftInputFromWindow(window.decorView.windowToken, 0)
+        } catch (_: Throwable) {
+        }
+
         b.page0.visibility = if (n == 0) View.VISIBLE else View.GONE
         b.page1.visibility = if (n == 1) View.VISIBLE else View.GONE
         b.page2.visibility = if (n == 2) View.VISIBLE else View.GONE
