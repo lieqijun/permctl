@@ -32,16 +32,30 @@ object PermActions {
     const val T_ONCE = "仅本次"
 
     /**
-     * @param canPerm 是运行时权限，`pm grant/revoke` 改得动
-     * @param hasOp   有对应的 AppOp，`cmd appops set` 改得动
+     * 位置的两条权限是「精确 ⊃ 大致」的关系：撤掉 FINE 而 COARSE 还在，
+     * 系统管这个状态叫「仅大致位置」，系统设置里就是那个「使用精确位置」开关。
+     * 光看 FINE 一条会把它显示成「拒绝」—— 应用其实还能拿到大致位置。
+     */
+    const val T_COARSE = "仅大致位置"
+    const val PERM_FINE = "android.permission.ACCESS_FINE_LOCATION"
+    const val PERM_COARSE = "android.permission.ACCESS_COARSE_LOCATION"
+    const val OP_FINE = "FINE_LOCATION"
+    const val OP_COARSE = "COARSE_LOCATION"
+
+    /**
+     * @param canPerm  是运行时权限，`pm grant/revoke` 改得动
+     * @param hasOp    有对应的 AppOp，`cmd appops set` 改得动
+     * @param canCoarse 是「精确位置」，可以只撤它、保留「大致位置」
      *
      * 两个能力都有时只给一个「允许」和一个「拒绝」：允许本来就是权限和 AppOp
      * 一起放开、拒绝就是一起收紧，拆成两个同名项只会让人以为有什么区别。
      * 顺序按「放宽 → 中间态 → 收紧」排，允许和每次询问不挨着。
      */
-    fun list(canPerm: Boolean, hasOp: Boolean): List<Act> {
-        val out = ArrayList<Act>(7)
+    fun list(canPerm: Boolean, hasOp: Boolean, canCoarse: Boolean = false): List<Act> {
+        val out = ArrayList<Act>(8)
         if (canPerm) out.add(Act("allow", T_ALLOW))
+        // 紧跟在「允许」后面：它就是「允许，但只给大致」
+        if (canPerm && canCoarse) out.add(Act("coarse", T_COARSE))
         if (hasOp) {
             if (!canPerm) out.add(Act("op_allow", T_ALLOW))
             out.add(Act("foreground", T_FOREGROUND))
@@ -60,6 +74,7 @@ object PermActions {
     /** 动作 → 结果提示里用的说法 */
     fun text(key: String): String = when (key) {
         "allow", "op_allow" -> T_ALLOW
+        "coarse" -> T_COARSE
         "revoke", "deny" -> T_DENY
         "ask" -> T_ASK
         "foreground" -> T_FOREGROUND
@@ -71,14 +86,15 @@ object PermActions {
     // ---------------- 实际生效的状态 ----------------
 
     /** 一行实际生效的状态档。排序和配色都以它为准，两个页面才能对得上 */
-    enum class Lv { ALLOW, FOREGROUND, ASK, OFF, NONE }
+    enum class Lv { ALLOW, FOREGROUND, COARSE, ASK, OFF, NONE }
 
     class Eff(val label: String, val lv: Lv)
 
     const val R_ALLOW = 0
     const val R_FOREGROUND = 1
-    const val R_ASK = 2
-    const val R_OFF = 3
+    const val R_COARSE = 2
+    const val R_ASK = 3
+    const val R_OFF = 4
 
     /**
      * 「权限 + 对应 AppOp」合起来看，现在到底是什么状态。
@@ -89,6 +105,7 @@ object PermActions {
      *
      * 现在两边都走这里，判据按两道门**先后顺序**来，而不是「谁看着更严就用谁」：
      *
+     *  0. 精确位置被撤、大致位置还在 → 仅大致位置（见下）
      *  1. AppOp 被设成忽略 / 拒绝 → 就是忽略 / 拒绝。系统查权限之前先查 op，
      *     这条一旦关掉，权限给没给都没用；
      *  2. 权限没授予 → 拒绝（用户表过态）或每次询问。这时 op 是 allow 也没意义：
@@ -100,14 +117,30 @@ object PermActions {
      * @param hasPerm 这一行有没有「权限」这道门。剪贴板这类只有 op 的传 false，
      *                这时状态完全由 op 决定，不会因为 state 为 null 就显示「未设置」
      * @param absent  查不到状态时用的文案（安装时权限被撤掉后整条会消失）
+     * @param coarse  只对「精确位置」这一行有意义：大致位置那条权限的状态
+     * @param coarseMode 大致位置那条 op 的模式
      */
     fun effective(
         mode: String,
         state: PermState?,
         hasPerm: Boolean = true,
-        absent: String = T_UNSET
+        absent: String = T_UNSET,
+        coarse: PermState? = null,
+        coarseMode: String = ""
     ): Eff {
         val ow = Catalog.normalizeOpMode(mode)
+
+        // 精确位置没给、大致位置给了 —— 系统设置里那个「使用精确位置」关掉之后的样子。
+        //
+        // 这一条必须排在下面「op 是忽略」之前：系统撤 FINE 时会**顺手**把 uid 层
+        // FINE_LOCATION 拨成 ignore（真机验过），先看 op 的话这一行永远显示「忽略」，
+        // 把「其实还能拿大致位置」这件事吞掉 —— 用户就只能看到「拒绝了，但设置里还能定位」。
+        if (hasPerm && state?.granted != true && coarse?.granted == true) {
+            val cw = Catalog.normalizeOpMode(coarseMode)
+            // 大致位置那条 op 自己也被关了，那就是真的没有位置可用
+            if (cw != "ignore" && cw != "deny") return Eff(T_COARSE, Lv.COARSE)
+        }
+
         if (ow == "ignore") return Eff(T_IGNORE, Lv.OFF)
         if (ow == "deny") return Eff(T_DENY, Lv.OFF)
 
@@ -132,6 +165,7 @@ object PermActions {
     fun rank(lv: Lv): Int = when (lv) {
         Lv.ALLOW -> R_ALLOW
         Lv.FOREGROUND -> R_FOREGROUND
+        Lv.COARSE -> R_COARSE
         Lv.ASK -> R_ASK
         else -> R_OFF
     }
@@ -139,7 +173,7 @@ object PermActions {
     /** 档位 → 徽标颜色。和 [effective] 放在一起，免得两个页面各配一套色 */
     fun colorOf(ctx: Context, lv: Lv): Int = when (lv) {
         Lv.ALLOW -> ctx.getColor(R.color.warn)
-        Lv.FOREGROUND, Lv.ASK -> ctx.getColor(R.color.accent)
+        Lv.FOREGROUND, Lv.COARSE, Lv.ASK -> ctx.getColor(R.color.accent)
         Lv.OFF -> ctx.getColor(R.color.ok)
         Lv.NONE -> ctx.getColor(R.color.neutral)
     }
@@ -148,7 +182,7 @@ object PermActions {
      * 真正执行。返回是否「至少有一条命令成功」——注意 `pm` / `appops` 失败时
      * 也常常返回 0，所以调用方一律要重读真相，别把这个返回值当结论。
      *
-     * 三个刻意的处理：
+     * 四个刻意的处理：
      *
      *  1. 运行时权限 + 忽略/拒绝：**同时撤销运行时权限**。
      *     AppOp 只是权限的附属开关，很多系统版本在权限检查里根本不看它
@@ -162,6 +196,9 @@ object PermActions {
      *     不是「撤销权限」；以前顺手撤了，用户点完看到权限也没了，只会以为点错了。
      *     「每次询问」则相反：权限要清回未决定、op 也要拨回默认，否则之前设成
      *     「忽略」的那条还挂着，界面上「每次询问」等于没生效。
+     *  4. 位置那两条权限（精确 / 大致）在这里是**一对**，见下面各分支的注释：
+     *     「仅大致位置」只撤 FINE；「拒绝 / 忽略 / 每次询问」则连 COARSE 一起处理，
+     *     否则界面上写着「拒绝」，应用还能拿到大致位置。
      */
     fun apply(pkg: String, perm: String, op: String, canPerm: Boolean, key: String): Boolean {
         return when (key) {
@@ -171,13 +208,34 @@ object PermActions {
                 if (op.isNotEmpty()) ok = Shell.setOp(pkg, op, "allow") || ok
                 ok
             }
+            "coarse" -> {
+                // 只有「精确位置」这一行会给出这个动作。
+                //
+                // 只动权限、**不碰 op**：系统在撤 FINE 时会自己把 uid 层
+                // FINE_LOCATION 拨成 ignore、COARSE 保持 foreground
+                // （真机对着系统设置里那个「使用精确位置」开关前后读状态验过）。
+                // 手写 op 反而会和系统那套打架 —— 系统认的是 uid 层。
+                if (!canPerm || perm != PERM_FINE) return false
+                var ok = Shell.setPerm(pkg, PERM_FINE, false)
+                // 大致位置可能被之前的「拒绝」一起撤掉了，补回来
+                ok = Shell.setPerm(pkg, PERM_COARSE, true) || ok
+                ok
+            }
             "revoke" -> when {
-                canPerm -> Shell.setPerm(pkg, perm, false)
+                canPerm -> {
+                    var ok = Shell.setPerm(pkg, perm, false)
+                    if (perm == PERM_FINE) ok = Shell.setPerm(pkg, PERM_COARSE, false) || ok
+                    ok
+                }
                 op.isNotEmpty() -> Shell.setOp(pkg, op, "deny")
                 else -> false
             }
             "ask" -> {
                 var ok = Shell.resetToAsk(pkg, perm)
+                // 「精确位置」回到每次询问时，大致那条也要回到每次询问：
+                // 只清 FINE 的话 COARSE 还授予着，应用下次直接就能拿到大致位置，
+                // 根本不会再问 —— 界面上写「每次询问」就成了空话。
+                if (perm == PERM_FINE) ok = Shell.resetToAsk(pkg, PERM_COARSE) || ok
                 if (op.isNotEmpty()) ok = Shell.setOp(pkg, op, "default") || ok
                 ok
             }
@@ -191,7 +249,13 @@ object PermActions {
                 if (op.isEmpty()) return false
                 var ok = Shell.setOp(pkg, op, key)
                 // 忽略/拒绝是收紧，权限一起撤掉；恢复默认只动 op
-                if (canPerm && key != "default") ok = Shell.setPerm(pkg, perm, false) || ok
+                if (canPerm && key != "default") {
+                    ok = Shell.setPerm(pkg, perm, false) || ok
+                    // 精确位置只撤 FINE 会剩下「仅大致位置」（系统会保留 COARSE），
+                    // 而「拒绝」的意思是彻底不给 —— 连大致那条一起撤。
+                    // 否则界面上写「拒绝」、应用照样能拿到大致位置，又成了说的和做的不一样。
+                    if (perm == PERM_FINE) ok = Shell.setPerm(pkg, PERM_COARSE, false) || ok
+                }
                 ok
             }
             else -> false

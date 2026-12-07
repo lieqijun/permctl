@@ -71,7 +71,11 @@ class PermDetailActivity : Activity() {
         val icon: Drawable?,
         val state: PermState?,
         val mode: String,
-        val system: Boolean
+        val system: Boolean,
+        /** 只在「精确位置」这一页用：大致位置那条权限的状态 */
+        val coarse: PermState? = null,
+        /** 同上：大致位置那条 op 的模式 */
+        val coarseMode: String = ""
     )
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -192,6 +196,11 @@ class PermDetailActivity : Activity() {
                 // op 在这台机器上不存在时不用去反查：四条 query-op 只会各回一句
                 // Unknown operation，页面照样是空的，还白白多等四次 su
                 val modes = if (op.isEmpty() || !opOk) emptyMap() else PkgRepo.opModes(op)
+                // 「精确位置」这一页要多看一条：大致位置给了没、它的 op 关没关。
+                // 只看 FINE 会把「只给大致」的那些应用显示成「拒绝」，而它们其实还能定位。
+                val isFine = perm == PermActions.PERM_FINE
+                val coarseModes =
+                    if (isFine) PkgRepo.opModes(PermActions.OP_COARSE) else emptyMap()
                 for ((pkg, state) in PkgRepo.declaredHolders(declared, snap, perm)) {
                     val isSys = sys.contains(pkg)
                     if (isSys && !showSys) continue
@@ -202,7 +211,9 @@ class PermDetailActivity : Activity() {
                             icon = PkgRepo.icon(this, pkg),
                             state = state,
                             mode = modes[pkg] ?: "",
-                            system = isSys
+                            system = isSys,
+                            coarse = if (isFine) snap[pkg]?.get(PermActions.PERM_COARSE) else null,
+                            coarseMode = if (isFine) coarseModes[pkg] ?: "" else ""
                         )
                     )
                 }
@@ -227,7 +238,7 @@ class PermDetailActivity : Activity() {
      * rank 把 default 当最紧的一档，badge 却因为 when 落空显示成权限状态，
      * 结果就是「徽标写允许、行却被排到忽略那一堆」。
      *
-     * 0 = 允许　1 = 仅前台允许　2 = 每次询问　3 = 忽略 / 拒绝 / 未授予
+     * 0 = 允许　1 = 仅前台允许　2 = 仅大致位置　3 = 每次询问　4 = 忽略 / 拒绝 / 未授予
      */
     private fun rank(r: Row): Int = PermActions.rank(effOf(r).lv)
 
@@ -236,7 +247,13 @@ class PermDetailActivity : Activity() {
      * 状态完全由 op 决定；普通权限组则是「权限 + op」两道门一起判。
      */
     private fun effOf(r: Row): PermActions.Eff =
-        PermActions.effective(r.mode, r.state, hasPerm = !opOnlyMode)
+        PermActions.effective(
+            r.mode,
+            r.state,
+            hasPerm = !opOnlyMode,
+            coarse = r.coarse,
+            coarseMode = r.coarseMode
+        )
 
     private fun render(list: List<Row>) {
         rows = list
@@ -246,6 +263,7 @@ class PermDetailActivity : Activity() {
         // 四个档位的数量，和列表的排序档位一一对应，这样「为什么这么排」看得见
         val okN = list.count { rank(it) == PermActions.R_ALLOW }
         val fgN = list.count { rank(it) == PermActions.R_FOREGROUND }
+        val coarseN = list.count { rank(it) == PermActions.R_COARSE }
         val askN = list.count { rank(it) == PermActions.R_ASK }
         val badN = list.count { rank(it) == PermActions.R_OFF }
         val sb = StringBuilder()
@@ -263,6 +281,7 @@ class PermDetailActivity : Activity() {
         // 否则头部会出现「3 个应用设过，其中 3 个允许，3 个允许」
         if (okN > 0 && !opOnlyMode) sb.append("，").append(okN).append(" 个允许")
         if (fgN > 0) sb.append("，").append(fgN).append(" 个仅前台允许")
+        if (coarseN > 0) sb.append("，").append(coarseN).append(" 个仅大致位置")
         if (askN > 0) sb.append("，").append(askN).append(" 个每次询问")
         if (badN > 0) sb.append("，").append(badN).append(" 个忽略 / 拒绝 / 未授予")
 
@@ -275,7 +294,12 @@ class PermDetailActivity : Activity() {
         if (opOnlyMode) {
             hints.add("没有对应的 Android 权限，只有这条 AppOp 在管；其中一部分系统只用来记账，设了不拦行为")
         }
-        if (canPerm) hints.add("点一行可设允许 / 每次询问 / 拒绝")
+        if (canPerm) {
+            hints.add(
+                if (perm == PermActions.PERM_FINE) "点一行可设允许 / 仅大致位置 / 每次询问 / 拒绝"
+                else "点一行可设允许 / 每次询问 / 拒绝"
+            )
+        }
         if (op.isNotEmpty() && opOk) {
             hints.add(
                 if (canPerm) "也能设仅前台允许 / 忽略 / 恢复默认"
@@ -344,6 +368,7 @@ class PermDetailActivity : Activity() {
     private fun tierTitle(rk: Int): String = when (rk) {
         PermActions.R_ALLOW -> PermActions.T_ALLOW + "（${rows.count { rank(it) == rk }}）"
         PermActions.R_FOREGROUND -> PermActions.T_FOREGROUND + "（${rows.count { rank(it) == rk }}）"
+        PermActions.R_COARSE -> PermActions.T_COARSE + "（${rows.count { rank(it) == rk }}）"
         PermActions.R_ASK -> PermActions.T_ASK + "（${rows.count { rank(it) == rk }}）"
         else -> "忽略 / 拒绝 / 未授予（${rows.count { rank(it) == rk }}）"
     }
@@ -393,7 +418,12 @@ class PermDetailActivity : Activity() {
      * 有 appop 才给那几档模式；两个页面（这里和应用详情）拿的是同一份清单，
      * 文案也逐字相同。
      */
-    private fun acts(): List<PermActions.Act> = PermActions.list(canPerm, op.isNotEmpty() && opOk)
+    private fun acts(): List<PermActions.Act> =
+        PermActions.list(
+            canPerm,
+            op.isNotEmpty() && opOk,
+            canCoarse = perm == PermActions.PERM_FINE
+        )
 
     private fun askOne(pkg: String) {
         askAction(PkgRepo.label(this, pkg), listOf(pkg))
@@ -436,6 +466,17 @@ class PermDetailActivity : Activity() {
                         .setPositiveButton("确定") { _, _ -> runAction(pkgs, key) }
                         .setNegativeButton("取消", null)
                         .show()
+                } else if (key == "coarse") {
+                    // 同样是 pm revoke，同样会杀进程；差别只在「大致位置还留着」
+                    AlertDialog.Builder(this)
+                        .setTitle(PermActions.T_COARSE)
+                        .setMessage(
+                            "会撤销「精确位置」并结束目标应用进程，大致位置保留 ——" +
+                                "和系统设置里关掉「使用精确位置」是同一个效果。"
+                        )
+                        .setPositiveButton("确定") { _, _ -> runAction(pkgs, key) }
+                        .setNegativeButton("取消", null)
+                        .show()
                 } else {
                     runAction(pkgs, key)
                 }
@@ -458,6 +499,8 @@ class PermDetailActivity : Activity() {
             // 根本不看 AppOp，`appops set` 返回 0 但模式没变 —— 用户看到的就是
             // 「改了不生效」。这里把差额数出来，直接说清楚，而不是假装成功。
             var rejected = 0
+            // 「仅大致位置」动的是位置那两条权限，大致那条 op 的缓存也得作废
+            if (key == "coarse") PkgRepo.invalidateOp(PermActions.OP_COARSE)
             if (o.isNotEmpty()) {
                 // 「每次询问」也会把 op 拨回 default，所以缓存一律要作废
                 PkgRepo.invalidateOp(o)

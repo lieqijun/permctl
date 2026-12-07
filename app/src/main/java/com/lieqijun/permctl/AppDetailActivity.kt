@@ -262,16 +262,21 @@ class AppDetailActivity : Activity() {
             // 只看 granted 会把「权限还开着、AppOp 已经拦掉」的应用显示成「允许」——
             // 按权限页那边是以 AppOp 优先的，两边就对不上了。统一问 [PermActions.effective]。
             val mode = if (op != null) curOps[op] ?: "" else ""
+            // 「精确位置」还要看大致位置那一条：FINE 撤了而 COARSE 还在，
+            // 系统里就是「仅大致位置」，只看 FINE 会显示成「拒绝」
+            val isFine = name == PermActions.PERM_FINE
             val eff = PermActions.effective(
                 mode,
                 st,
                 hasPerm = true,
-                absent = if (!can) "未授予" else PermActions.T_UNSET
+                absent = if (!can) "未授予" else PermActions.T_UNSET,
+                coarse = if (isFine) curPerms[PermActions.PERM_COARSE] else null,
+                coarseMode = if (isFine) curOps[PermActions.OP_COARSE] ?: "" else ""
             )
             addRow(
                 container = b.llPerms,
                 title = PkgRepo.permLabel(this, name),
-                sub = permSub(name, can, op, mode),
+                sub = permSub(name, can, op, mode, eff.lv == PermActions.Lv.COARSE),
                 // 安装时授予的权限被撤掉之后，dumpsys 里这条就整个消失了（不是
                 // granted=false），所以查不到状态要按「未授予」说，而不是「未设置」
                 state = eff.label,
@@ -556,7 +561,13 @@ class AppDetailActivity : Activity() {
      * 看不出「忽略」是从哪儿来的；把 op 的取值写出来，权限和 AppOp 两条门
      * 各自什么状态就一目了然了。
      */
-    private fun permSub(name: String, can: Boolean, op: String?, mode: String): String {
+    private fun permSub(
+        name: String,
+        can: Boolean,
+        op: String?,
+        mode: String,
+        coarseOnly: Boolean = false
+    ): String {
         val short = name.removePrefix("android.permission.")
         val gated = Catalog.gatedBy[short]
         val tail = when {
@@ -568,7 +579,13 @@ class AppDetailActivity : Activity() {
                 "控制"
             else -> " · 安装时授予，命令改不动"
         }
-        val opText = if (op == null || mode.isEmpty()) "" else " · AppOp " + Catalog.opStateText(mode)
+        // 「仅大致位置」时 FINE 的 op 必然是忽略（系统撤权限时顺手设的），
+        // 照直写「AppOp 忽略」会和徽标打架，看不出是同一件事
+        val opText = when {
+            op == null || mode.isEmpty() -> ""
+            coarseOnly -> " · 精确位置已关，大致位置仍可用"
+            else -> " · AppOp " + Catalog.opStateText(mode)
+        }
         return short + tail + opText
     }
 
@@ -590,7 +607,7 @@ class AppDetailActivity : Activity() {
     }
 
     private fun showPermActionDialog(perm: String, canPerm: Boolean, op: String?) {
-        val acts = PermActions.list(canPerm, op != null)
+        val acts = PermActions.list(canPerm, op != null, canCoarse = perm == PermActions.PERM_FINE)
         if (acts.isEmpty()) {
             showNoLever(perm)
             return
@@ -769,6 +786,8 @@ class AppDetailActivity : Activity() {
         io.execute {
             PermActions.apply(target, perm, op ?: "", canPerm, key)
             if (op != null) PkgRepo.invalidateOp(op)
+            // 「仅大致位置」动的是位置那两条权限，大致那条 op 的缓存也得作废
+            if (key == "coarse") PkgRepo.invalidateOp(PermActions.OP_COARSE)
             // 回读真相再刷新：pm / appops 失败时也常返回 0，只有重读才知道成没成
             PkgRepo.refreshPackages(listOf(target))
             Dirty.mark()
