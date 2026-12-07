@@ -2,12 +2,14 @@ package com.lieqijun.permctl
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.graphics.drawable.Drawable
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.view.MenuItem
+import android.provider.Settings
 import android.view.View
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -33,7 +35,8 @@ class AppDetailActivity : Activity() {
         super.onCreate(savedInstanceState)
         b = ActivityAppDetailBinding.inflate(layoutInflater)
         setContentView(b.root)
-        actionBar?.setDisplayHomeAsUpEnabled(true)
+        Edge.setup(this, b.root, b.topBar)
+        b.btnBack.setOnClickListener { finish() }
 
         pkg = intent.getStringExtra("pkg") ?: ""
         if (pkg.isEmpty()) {
@@ -43,14 +46,6 @@ class AppDetailActivity : Activity() {
 
         b.btnRevokeAll.setOnClickListener { confirmRevokeAll() }
         reload()
-    }
-
-    override fun onOptionsItemSelected(item: MenuItem): Boolean {
-        if (item.itemId == android.R.id.home) {
-            finish()
-            return true
-        }
-        return super.onOptionsItemSelected(item)
     }
 
     private fun reload() {
@@ -90,6 +85,7 @@ class AppDetailActivity : Activity() {
         ops: Map<String, String>
     ) {
         b.tvName.text = label
+        b.tvBarTitle.text = label
 
         val sb = StringBuilder(target)
         if (system) sb.append(" · 系统应用")
@@ -124,13 +120,16 @@ class AppDetailActivity : Activity() {
             // 普通权限 / 签名权限 `pm` 改不动，但很多是「权限 + AppOp 双闸门」，
             // 真正的开关是 appop（悬浮窗、使用情况、修改系统设置、管理全部文件…）
             val op = Catalog.permToOp[name]
+            // 连 appop 都没有的，就只能去系统那个开关页；能跳过去就别让人自己翻
+            val page = if (can || op != null) null else systemPageFor(name)
             addRow(
                 container = b.llPerms,
                 title = PkgRepo.permLabel(this, name),
                 sub = name.removePrefix("android.permission.") + when {
                     can -> ""
                     op != null -> " · 用 AppOp 控制"
-                    else -> " · 只能去系统设置里改"
+                    page != null -> " · 命令改不动，点这里去系统开关"
+                    else -> " · 系统自动授予，改不动"
                 },
                 state = Catalog.permStateText(st),
                 color = when {
@@ -142,9 +141,10 @@ class AppDetailActivity : Activity() {
                 when {
                     can -> askPerm(name)
                     op != null -> askOpForPerm(name, op)
+                    page != null -> openSystemPage(name, page)
                     else -> toast(
-                        "「${PkgRepo.permLabel(this, name)}」不是运行时权限，系统也没给它对应的 AppOp，" +
-                            "root 也改不动 —— 只能去系统设置里改"
+                        "「${PkgRepo.permLabel(this, name)}」是普通权限，装的时候就定了，" +
+                            "系统和 root 都没有开关能关掉它（能关的都会列在上面）"
                     )
                 }
             }
@@ -229,6 +229,64 @@ class AppDetailActivity : Activity() {
 
     // ---------------- 改权限 ----------------
 
+    /**
+     * 「命令改不动」时对应的系统开关页。
+     *
+     * 这类权限（无障碍、通知使用权、管理全部文件…）真正的状态存在 secure settings
+     * 或系统自己的数据库里，`pm` / `cmd appops` 写了也不生效。与其干说一句
+     * 「去系统设置里改」，不如把那个页面直接打开，少点几下。
+     * 返回 null 表示系统里没有专门的入口（INTERNET 这种装的时候就定了）。
+     */
+    private fun systemPageFor(perm: String): String? =
+        when (perm.removePrefix("android.permission.")) {
+            "BIND_ACCESSIBILITY_SERVICE" -> Settings.ACTION_ACCESSIBILITY_SETTINGS
+            "BIND_NOTIFICATION_LISTENER_SERVICE", "ACCESS_NOTIFICATIONS" ->
+                Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS
+            "SYSTEM_ALERT_WINDOW" -> Settings.ACTION_MANAGE_OVERLAY_PERMISSION
+            "WRITE_SETTINGS" -> Settings.ACTION_MANAGE_WRITE_SETTINGS
+            "PACKAGE_USAGE_STATS" -> Settings.ACTION_USAGE_ACCESS_SETTINGS
+            "MANAGE_EXTERNAL_STORAGE" -> Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION
+            "REQUEST_INSTALL_PACKAGES" -> Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES
+            "SCHEDULE_EXACT_ALARM", "USE_EXACT_ALARM" -> Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM
+            "ACCESS_NOTIFICATION_POLICY" -> Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS
+            "BIND_VPN_SERVICE" -> Settings.ACTION_VPN_SETTINGS
+            "BIND_DEVICE_ADMIN" -> Settings.ACTION_SECURITY_SETTINGS
+            "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" -> Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS
+            "MANAGE_OWN_CALLS" -> Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS
+            else -> null
+        }
+
+    /** 打开上面那张表里的页面；带 package: 的能直接落到本应用那一项 */
+    private fun openSystemPage(perm: String, action: String) {
+        // 这几种页面不接受 package: 参数，带上会被当成无效 Intent
+        val global = setOf(
+            Settings.ACTION_ACCESSIBILITY_SETTINGS,
+            Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS,
+            Settings.ACTION_USAGE_ACCESS_SETTINGS,
+            Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS,
+            Settings.ACTION_SECURITY_SETTINGS,
+            Settings.ACTION_VPN_SETTINGS,
+            Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS
+        )
+        val i = Intent(action)
+        if (action !in global) i.data = Uri.parse("package:$pkg")
+        try {
+            startActivity(i)
+        } catch (_: Throwable) {
+            // 少数 ROM 没有这个页面，退回应用详情 —— 至少别让人停在原地
+            try {
+                startActivity(
+                    Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:$pkg")
+                    )
+                )
+            } catch (_: Throwable) {
+                toast("这台机器上没有对应设置页，去系统设置里找「${PkgRepo.permLabel(this, perm)}」")
+            }
+        }
+    }
+
     private fun askPerm(perm: String) {
         AlertDialog.Builder(this)
             .setTitle(PkgRepo.permLabel(this, perm))
@@ -262,10 +320,17 @@ class AppDetailActivity : Activity() {
                 if (supported) {
                     askOp(op)
                 } else {
-                    toast(
-                        "「${Catalog.permLabel(perm)}」在你这台机器上没有对应的 AppOp：" +
-                            "它不是运行时权限，也没有 appop 可设，root 也改不动"
-                    )
+                    // 这台机器没有这条 op（系统版本不同会增删）：能跳系统开关就跳，
+                    // 跳不了才解释一句
+                    val page = systemPageFor(perm)
+                    if (page != null) {
+                        openSystemPage(perm, page)
+                    } else {
+                        toast(
+                            "「${Catalog.permLabel(perm)}」在你这台机器上没有对应的 AppOp：" +
+                                "它不是运行时权限，也没有 appop 可设，命令改不动"
+                        )
+                    }
                 }
             }
         }

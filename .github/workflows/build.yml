@@ -129,9 +129,11 @@ jobs:
             MAJ=${MAJ:-0}; MIN=${MIN:-0}; PAT=${PAT:-0}
             CODE=$(( MAJ * 1000000 + MIN * 1000 + PAT ))
           else
-            # 非 tag 构建：测试包，版本号固定，不影响将来正式版的 versionCode 递增
-            NAME="1.0.0-dev"
-            CODE=1000000
+            # 测试包：versionCode 直接取本次运行的序号，每构建一次 +1，
+            # 装机时可以覆盖上一版（固定值的话系统会当成同一个版本）。
+            # 同一个 workflow 里 run number 只增不减，不会回退。
+            NAME="1.0.${GITHUB_RUN_NUMBER}-dev"
+            CODE=$(( GITHUB_RUN_NUMBER ))
           fi
           echo "name=$NAME" >> "$GITHUB_OUTPUT"
           echo "code=$CODE" >> "$GITHUB_OUTPUT"

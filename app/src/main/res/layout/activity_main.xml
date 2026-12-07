@@ -5,6 +5,44 @@
     android:background="@color/bg"
     android:orientation="vertical">
 
+    <!-- 自绘顶栏：NoActionBar 主题下自己画，状态栏那一条的高度由 Edge.kt 补到 padding 上 -->
+    <LinearLayout
+        android:id="@+id/topBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@color/primary"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingLeft="16dp"
+        android:paddingTop="10dp"
+        android:paddingRight="6dp"
+        android:paddingBottom="10dp">
+
+        <TextView
+            android:id="@+id/tvTitle"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="权限台"
+            android:textColor="@color/text_on_primary"
+            android:textSize="17sp"
+            android:textStyle="bold" />
+
+        <!-- 直接摆在顶栏上，不再塞进右上角的三点菜单 -->
+        <TextView
+            android:id="@+id/btnReload"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="?android:attr/selectableItemBackground"
+            android:paddingLeft="12dp"
+            android:paddingTop="6dp"
+            android:paddingRight="12dp"
+            android:paddingBottom="6dp"
+            android:text="重新读取"
+            android:textColor="@color/text_on_primary"
+            android:textSize="13sp" />
+    </LinearLayout>
+
     <LinearLayout
         android:id="@+id/barRoot"
         android:layout_width="match_parent"

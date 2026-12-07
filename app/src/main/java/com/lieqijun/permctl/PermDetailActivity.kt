@@ -6,7 +6,6 @@ import android.graphics.drawable.Drawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.view.MenuItem
 import android.widget.Toast
 import com.lieqijun.permctl.databinding.ActivityPermDetailBinding
 import java.util.concurrent.Executors
@@ -69,7 +68,8 @@ class PermDetailActivity : Activity() {
         super.onCreate(savedInstanceState)
         b = ActivityPermDetailBinding.inflate(layoutInflater)
         setContentView(b.root)
-        actionBar?.setDisplayHomeAsUpEnabled(true)
+        Edge.setup(this, b.root, b.topBar)
+        b.btnBack.setOnClickListener { finish() }
 
         perm = intent.getStringExtra("perm") ?: ""
         if (perm.isEmpty()) {
@@ -80,7 +80,7 @@ class PermDetailActivity : Activity() {
         // 目录里的名字是纯查表；目录没收录的要问 PackageManager 要系统翻译，
         // 那种调用留到 io 线程（load 里）再补上，别在主线程卡一帧
         permLabelText = Catalog.permLabel(perm)
-        actionBar?.title = permLabelText
+        b.tvBarTitle.text = permLabelText
 
         adapter = RowAdapter(this)
         b.lvApps.adapter = adapter
@@ -107,14 +107,6 @@ class PermDetailActivity : Activity() {
         }
 
         load()
-    }
-
-    override fun onOptionsItemSelected(item: MenuItem): Boolean {
-        if (item.itemId == android.R.id.home) {
-            finish()
-            return true
-        }
-        return super.onOptionsItemSelected(item)
     }
 
     /**
@@ -175,7 +167,7 @@ class PermDetailActivity : Activity() {
                     .thenComparator { a, b -> Catalog.zhCompare(a.label, b.label) }
             )
             ui.post {
-                actionBar?.title = permLabelText
+                b.tvBarTitle.text = permLabelText
                 render(out)
             }
         }

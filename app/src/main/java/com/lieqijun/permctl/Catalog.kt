@@ -268,6 +268,33 @@ object Catalog {
 其他系统权限|BLUETOOTH_ADMIN|管理蓝牙（旧）
 其他系统权限|RECEIVE_BLUETOOTH_MAP|接收蓝牙 MAP
 其他系统权限|BIND_CARRIER_MESSAGING_SERVICE|运营商消息服务
+
+相机与麦克风|BACKGROUND_CAMERA|后台拍照
+相机与麦克风|SYSTEM_CAMERA|系统相机
+相机与麦克风|CAMERA_OPEN_CLOSE_LISTENER|监听相机开关
+相机与麦克风|CAMERA_HEADLESS_SYSTEM_USER|无头系统用户相机
+相机与麦克风|RECORD_BACKGROUND_AUDIO|后台录音
+相机与麦克风|EXEMPT_FROM_AUDIO_RECORD_RESTRICTIONS|不受录音限制
+位置|RANGING|设备测距
+通讯录与通话|CALL_COMPANION_APP|由系统代打电话
+通知|READ_CELL_BROADCASTS|读取小区广播
+通知|BIND_CELL_BROADCAST_SERVICE|小区广播服务
+蓝牙与近场|NFC_TRANSACTION_EVENT|安全元件事务
+蓝牙与近场|NFC_PREFERRED_PAYMENT_INFO|首选 NFC 支付服务
+其他系统权限|WRITE_VERIFICATION_STATE_E2EE_CONTACT_KEYS|更新端到端联系人密钥验证
+其他系统权限|ACCESS_VIBRATOR_STATE|读取振动器状态
+其他系统权限|TURN_SCREEN_ON|唤醒屏幕
+其他系统权限|ACCESS_LAST_KNOWN_CELL_ID|读取最近小区标识
+其他系统权限|RESTART_PACKAGES|重启其他应用
+其他系统权限|KILL_ALL_BACKGROUND_PROCESSES|结束后台进程
+其他系统权限|RUN_IN_BACKGROUND|后台运行
+其他系统权限|HIDE_OVERLAY_WINDOWS|隐藏其他应用悬浮层
+其他系统权限|GET_PACKAGE_SIZE|计算应用占用空间
+其他系统权限|DELIVER_COMPANION_MESSAGES|发送伴侣消息
+其他系统权限|START_REVIEW_PERMISSION_DECISIONS|查看权限决策
+其他系统权限|START_VIEW_APP_FEATURES|查看应用功能
+其他系统权限|FOREGROUND_SERVICE_FILE_MANAGEMENT|文件管理前台服务
+其他系统权限|UPDATE_PACKAGES_WITHOUT_USER_ACTION|无需确认更新应用
 """.trimIndent()
 
     private val OP_TABLE = """
@@ -351,8 +378,86 @@ object Catalog {
 蓝牙与网络|NEARBY_WIFI_DEVICES|附近 Wi-Fi 设备
 蓝牙与网络|WIFI_SCAN|Wi-Fi 扫描
 蓝牙与网络|ACTIVATE_VPN|激活 VPN
-蓝牙与网络|ACCESS_LOCAL_NETWORK|访问本地网络设备
 其他|AUTO_REVOKE_PERMISSIONS|自动撤销权限
+
+位置|GPS|仅 GPS 定位
+位置|FINE_LOCATION_SOURCE|精确位置来源
+位置|COARSE_LOCATION_SOURCE|大致位置来源
+位置|RANGING|设备测距
+位置|EMERGENCY_LOCATION|紧急位置
+相机与麦克风|CAMERA_SANDBOXED|沙盒相机
+相机与麦克风|RECORD_AUDIO_SANDBOXED|沙盒录音
+相机与麦克风|RECORD_AUDIO_OUTPUT|录制音频输出
+相机与麦克风|RECORD_AUDIO_HOTWORD|热词唤醒录音
+相机与麦克风|RECORD_INCOMING_PHONE_AUDIO|录制来电音频
+相机与麦克风|RECEIVE_SANDBOX_TRIGGER_AUDIO|沙盒触发录音
+相机与麦克风|RECEIVE_SOUNDTRIGGER_AUDIO|声音触发录音
+相机与麦克风|RECEIVE_EXPLICIT_USER_INTERACTION_AUDIO|用户操作后录音
+隐私读取|ACCESS_ACCESSIBILITY|读取无障碍信息
+隐私读取|READ_HEART_RATE|读取心率
+隐私读取|READ_SKIN_TEMPERATURE|读取皮肤温度
+隐私读取|READ_OXYGEN_SATURATION|读取血氧
+隐私读取|READ_WRITE_HEALTH_DATA|读写健康数据
+隐私读取|READ_SYSTEM_GRAMMATICAL_GENDER|读取语法性别
+隐私读取|READ_CELL_BROADCASTS|读取小区广播
+隐私读取|NEIGHBORING_CELLS|邻近基站信息
+隐私读取|WRITE_SMS|写入短信
+隐私读取|ACTIVITY_RECOGNITION_SOURCE|活动识别来源
+存储|WRITE_MEDIA_AUDIO|修改音频文件
+存储|WRITE_MEDIA_VIDEO|修改视频文件
+存储|WRITE_MEDIA_IMAGES|修改图片文件
+存储|NO_ISOLATED_STORAGE|禁用隔离存储
+后台运行|RUN_USER_INITIATED_JOBS|用户触发的后台任务
+后台运行|INSTANT_APP_START_FOREGROUND|免安装应用前台服务
+后台运行|FOREGROUND_SERVICE_SPECIAL_USE|特殊用途前台服务
+后台运行|AUTO_REVOKE_PERMISSIONS_IF_UNUSED|闲置自动撤销权限
+后台运行|AUTO_REVOKE_MANAGED_BY_INSTALLER|安装器管理自动撤销
+后台运行|SYSTEM_EXEMPT_FROM_SUSPENSION|免挂起
+后台运行|SYSTEM_EXEMPT_FROM_HIBERNATION|免休眠
+后台运行|SYSTEM_EXEMPT_FROM_POWER_RESTRICTIONS|免省电限制
+后台运行|SYSTEM_EXEMPT_FROM_DISMISSIBLE_NOTIFICATIONS|通知不可被清除
+后台运行|SYSTEM_EXEMPT_FROM_ACTIVITY_BG_START_RESTRICTION|免后台启动限制
+通知与提醒|ACCESS_NOTIFICATIONS|通知使用权
+通知与提醒|RECEIVE_SENSITIVE_NOTIFICATIONS|接收敏感通知
+通知与提醒|RECEIVE_EMERGENCY_BROADCAST|接收紧急广播
+通知与提醒|RAPID_CLEAR_NOTIFICATIONS_BY_LISTENER|通知监听器快速清除
+音频与音量|AUDIO_MASTER_VOLUME|主音量
+音频与音量|AUDIO_VOICE_VOLUME|通话音量
+音频与音量|AUDIO_RING_VOLUME|铃声音量
+音频与音量|AUDIO_MEDIA_VOLUME|媒体音量
+音频与音量|AUDIO_ALARM_VOLUME|闹钟音量
+音频与音量|AUDIO_NOTIFICATION_VOLUME|通知音量
+音频与音量|AUDIO_BLUETOOTH_VOLUME|蓝牙音量
+音频与音量|AUDIO_ACCESSIBILITY_VOLUME|无障碍音量
+音频与音量|CONTROL_AUDIO|控制音频
+音频与音量|CONTROL_AUDIO_PARTIAL|部分控制音频
+系统界面|ASSIST_STRUCTURE|辅助结构
+系统界面|ASSIST_SCREENSHOT|辅助截图
+系统界面|PICTURE_IN_PICTURE|画中画
+系统界面|CREATE_ACCESSIBILITY_OVERLAY|无障碍悬浮层
+系统界面|BIND_ACCESSIBILITY_SERVICE|无障碍服务
+系统界面|ARCHIVE_ICON_OVERLAY|归档图标
+系统界面|UNARCHIVAL_CONFIRMATION|解除归档确认
+系统界面|WRITE_WALLPAPER|设置壁纸
+系统界面|USE_FINGERPRINT|指纹识别
+系统界面|WRITE_SYSTEM_PREFERENCES|写入系统偏好
+网络与 Wi-Fi|ACTIVATE_PLATFORM_VPN|激活平台 VPN
+网络与 Wi-Fi|MANAGE_IPSEC_TUNNELS|管理 IPsec 隧道
+网络与 Wi-Fi|ENABLE_MOBILE_DATA_BY_USER|用户启用移动数据
+安装与包管理|REQUEST_DELETE_PACKAGES|请求卸载应用
+安装与包管理|INTERACT_ACROSS_PROFILES|跨资料访问
+安装与包管理|MANAGE_MEDIA|管理媒体
+安装与包管理|LOADER_USAGE_STATS|加载器使用统计
+安装与包管理|MEDIA_ROUTING_CONTROL|媒体路由控制
+安装与包管理|UWB_RANGING|超宽带测距
+安装与包管理|ACCESS_RESTRICTED_SETTINGS|访问受限制设置
+安装与包管理|MANAGE_CREDENTIALS|管理凭据
+其他系统权限|USE_ICC_AUTH_WITH_DEVICE_IDENTIFIER|用 ICC 认证设备标识
+其他系统权限|MANAGE_ONGOING_CALLS|管理进行中的通话
+其他系统权限|DEPRECATED_2|已废弃的开关（2）
+其他系统权限|DEPRECATED_3|已废弃的开关（3）
+其他系统权限|DEPRECATED_4|已废弃的开关（4）
+其他系统权限|OP_RESERVED_FOR_TESTING|保留（测试用）
 """.trimIndent()
 
     val perms: List<Perm> = PERM_TABLE.lines()
@@ -556,9 +661,20 @@ BOOT_COMPLETED|RECEIVE_BOOT_COMPLETED
 
     fun permGroup(name: String): String = permMap[name]?.group ?: "其他"
 
-    fun opLabel(op: String): String = opMap[op]?.label ?: op
+    /**
+     * AppOp 的中文名。
+     *
+     * 表里没有的（厂商自己加的 op、将来系统新加的）先按同名权限找一个中文名 ——
+     * 绝大多数 op 就是「权限 + op 双闸门」里的那半边，名字一样；
+     * 实在找不到就退回 op 名本身，至少别显示成空白。
+     */
+    fun opLabel(op: String): String = opMap[op]?.label
+        ?: permMap[PREFIX + op]?.label
+        ?: op.removePrefix("android:")
 
-    fun opGroup(op: String): String = opMap[op]?.group ?: "其他"
+    fun opGroup(op: String): String = opMap[op]?.group
+        ?: permMap[PREFIX + op]?.group
+        ?: "其他"
 
     /**
      * 权限状态 → 中文。

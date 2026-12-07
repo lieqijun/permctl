@@ -8,18 +8,12 @@ import android.os.Handler
 import android.os.Looper
 import android.text.Editable
 import android.text.TextWatcher
-import android.view.Menu
-import android.view.MenuItem
 import android.view.View
 import android.widget.Toast
 import com.lieqijun.permctl.databinding.ActivityMainBinding
 import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
-
-    private companion object {
-        const val MENU_RELOAD = 1
-    }
 
     private lateinit var b: ActivityMainBinding
     private lateinit var appAdapter: RowAdapter
@@ -57,6 +51,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         b = ActivityMainBinding.inflate(layoutInflater)
         setContentView(b.root)
+        Edge.setup(this, b.root, b.topBar)
 
         appAdapter = RowAdapter(this)
         permAdapter = RowAdapter(this)
@@ -71,6 +66,8 @@ class MainActivity : Activity() {
         b.tab2.setOnClickListener { selectTab(2) }
 
         b.tvRoot.setOnClickListener { boot() }
+        // 顶栏上的「重新读取」：快照有 5 分钟 TTL，想马上看真相就点这里
+        b.btnReload.setOnClickListener { reload() }
 
         b.etSearch.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
@@ -134,22 +131,13 @@ class MainActivity : Activity() {
     }
 
     /**
-     * 右上角一个「重新读取」。
+     * 右上角「重新读取」的动作。
      *
      * 快照有 5 分钟 TTL，别的地方（系统设置、别的工具、应用自己申请）改过权限，
-     * 主界面不会立刻跟着变。想马上看真相就点这里，别等 TTL。
+     * 主界面不会立刻跟着变。想马上看真相就点顶栏那个按钮，别等 TTL。
      */
-    override fun onCreateOptionsMenu(menu: Menu): Boolean {
-        menu.add(0, MENU_RELOAD, 0, "重新读取")
-        return true
-    }
-
-    override fun onOptionsItemSelected(item: MenuItem): Boolean {
-        if (item.itemId == MENU_RELOAD) {
-            if (rootOk) refresh(force = true) else boot()
-            return true
-        }
-        return super.onOptionsItemSelected(item)
+    private fun reload() {
+        if (rootOk) refresh(force = true) else boot()
     }
 
     // ---------------- 启动与刷新 ----------------
@@ -421,7 +409,7 @@ class MainActivity : Activity() {
 
         // 按分组输出，分组顺序沿用目录（位置 → 相机 → …），没收录的落在最后一组。
         // 组内两级排序：
-        //   1. 配置情况：已允许的最上面，其次有人申请但没给，最后没人申请
+        //   1. 配置情况：已允许的最上面，其次有人申请但没给
         //   2. 同一档里按中文名拼音排 —— 以前这里靠「目录原顺序」兜着，
         //      目录是手写的、顺序没什么道理，条目一多（比如「系统与特殊」）
         //      看起来就是没排序。
@@ -440,23 +428,24 @@ class MainActivity : Activity() {
         }
 
         val groups = LinkedHashMap<String, ArrayList<Pair<Int, ListItem>>>()
-        // 这里**不**再按「改得动」过滤：过滤掉的那些（INTERNET、无障碍、签名权限…）
-        // 恰恰是用户想确认「这个应用申请了没」的部分。全都列出来，改不动的
-        // 点进去会直说原因，比整个不显示要诚实 —— 反过来说，「界面上没有」
-        // 很容易被当成「系统里没有」。
+        // 这里不按「改得动」过滤：INTERNET、无障碍、签名权限这些 `pm` 动不了，
+        // 但「这个应用申请了没」本身就是信息，点进去会直说能不能改、不能改就
+        // 跳系统设置页。过滤掉反而会被当成「系统里没有」。
         for (opt in options) {
             val n = grantedCount[opt.name] ?: 0
             val decl = declCount[opt.name] ?: 0
+            // 没人申请的直接不列。系统里上千个权限条目，绝大多数在任何一台机器上
+            // 都没有应用申请过，全列出来只会把真正在用的挤到看不见的地方。
+            // 计数受「显示系统应用」开关影响：关掉时只统计普通应用。
+            if (decl == 0) continue
             groups.getOrPut(opt.group) { ArrayList() }.add(
                 permRank(n, decl) to ListItem(
                     title = opt.label,
-                    sub = opt.name.removePrefix("android.permission.") +
-                        if (decl > 0) " · $decl 个申请" else "",
+                    sub = opt.name.removePrefix("android.permission.") + " · $decl 个申请",
                     badge = when {
                         !hasSnap -> "—"
                         n > 0 -> "$n 个"
-                        decl > 0 -> "未授予"
-                        else -> "无人申请"
+                        else -> "未授予"
                     },
                     badgeColor = when {
                         !hasSnap -> getColor(R.color.neutral)
@@ -471,6 +460,14 @@ class MainActivity : Activity() {
             if (items.isEmpty()) continue
             out.add(ListItem(title = g, header = true))
             out.addAll(sortInGroup(items))
+        }
+        if (out.isEmpty()) {
+            out.add(
+                ListItem(
+                    title = "没有应用申请任何权限",
+                    sub = "勾上「系统应用」或换个搜索条件再看"
+                )
+            )
         }
         permAdapter.submit(out)
     }

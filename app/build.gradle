@@ -15,10 +15,10 @@ def ksKeyPass = System.getenv("KEYSTORE_KEY_PASSWORD") ?: ksPass
 def hasKeystore = ksPath && ksPass && ksAlias && new File(ksPath).exists()
 
 // ---- 版本号 ----
-// versionCode 用 major*1000000+minor*1000+patch，不用 GITHUB_RUN_NUMBER
-// （那个会随仓库重建归零，导致无法覆盖升级）。
+// 正式版（打 tag）用 major*1000000+minor*1000+patch；测试版由 CI 传 run number，
+// 每次构建 +1，这样同一台机器上装新版能直接覆盖旧版。
 def appVersionName = System.getenv("APP_VERSION_NAME") ?: "1.0.0-dev"
-def appVersionCode = (System.getenv("APP_VERSION_CODE") ?: "1000000").toInteger()
+def appVersionCode = (System.getenv("APP_VERSION_CODE") ?: "1").toInteger()
 
 android {
     namespace 'com.lieqijun.permctl'
@@ -27,9 +27,9 @@ android {
     defaultConfig {
         applicationId "com.lieqijun.permctl"
         minSdk 29
-        // 刻意停在 34：targetSdk >= 35 会强制边到边，界面就得处理 insets。
-        // 这个工具不吃新行为，先不折腾；要升的话再补 inset 适配。
-        targetSdk 34
+        // 跟设备对齐：Android 17（API 37）。从 35 起窗口强制边到边，
+        // 顶栏/底部的 insets 由 Edge.kt 自己处理，不依赖 ActionBar。
+        targetSdk 37
         versionCode appVersionCode
         versionName appVersionName
     }
