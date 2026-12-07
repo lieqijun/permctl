@@ -100,7 +100,7 @@
                 android:paddingTop="9dp"
                 android:paddingRight="16dp"
                 android:paddingBottom="9dp"
-                android:text="运行时权限"
+                android:text="申请的权限"
                 android:textColor="@color/text_secondary"
                 android:textSize="12sp" />
 
@@ -119,7 +119,7 @@
                 android:paddingTop="9dp"
                 android:paddingRight="16dp"
                 android:paddingBottom="9dp"
-                android:text="AppOps（细粒度开关）"
+                android:text="AppOp 开关（命令行里叫 appops）"
                 android:textColor="@color/text_secondary"
                 android:textSize="12sp" />
 

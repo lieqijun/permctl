@@ -32,7 +32,7 @@ class MainActivity : Activity() {
     private var sort = SORT_NAME
 
     /**
-     * 「按权限」「新装权限」两页共用的权限清单，在 io 线程算好后给界面线程读。
+     * 「按权限」「新装应用权限」两页共用的权限清单，在 io 线程算好后给界面线程读。
      *
      * 以前 renderPerms() 直接在界面线程调 permOptions() 和「这个权限改不改得动」：
      * 前者要问 PackageManager 要「目录没收录的权限」的中文名，后者要问
@@ -84,6 +84,14 @@ class MainActivity : Activity() {
         b.cbSys.setOnCheckedChangeListener { _, checked ->
             Store.saveShowSys(this, checked)
             renderApps()
+        }
+
+        // 「按权限」页：默认把「有人申请但未授予」的也列出来（那正是最想收紧的），
+        // 取消勾选就只看真正有应用被允许的权限。
+        b.cbUngranted.isChecked = Store.showUngranted(this)
+        b.cbUngranted.setOnCheckedChangeListener { _, checked ->
+            Store.saveShowUngranted(this, checked)
+            renderPerms()
         }
 
         sort = Store.sort(this)
@@ -219,7 +227,7 @@ class MainActivity : Activity() {
                 counts = c
                 renderApps()
                 renderPerms()
-                // 「新装权限」页正在看的话也跟着刷一遍：读完之后「能不能改」才是系统清单说了算
+                // 「新装应用权限」页正在看的话也跟着刷一遍：读完之后「能不能改」才是系统清单说了算
                 if (b.page2.visibility == View.VISIBLE) renderNewPerms()
                 b.tvStat.text = "${list.size} 个应用"
             }
@@ -322,7 +330,7 @@ class MainActivity : Activity() {
     private class PermOption(val name: String, val label: String, val group: String)
 
     /**
-     * 「新装权限」页的一行：一个权限 + 它对应的 appop。
+     * 「新装应用权限」页的一行：一个权限 + 它对应的 AppOp。
      *
      * 只有 appop、没有对应权限的那些（剪贴板、后台运行）perm 为空，op 有值。
      */
@@ -342,7 +350,7 @@ class MainActivity : Activity() {
             out.add(PermOption(name, PkgRepo.permLabel(this, name), "目录未收录"))
         }
         // 分组顺序沿用目录（位置 → 相机 → …），组内按中文名拼音。
-        // 排序放在这里而不是各页面各排一遍：「按权限」「新装权限」用的是同一份数据，
+        // 排序放在这里而不是各页面各排一遍：「按权限」「新装应用权限」用的是同一份数据，
         // 顺序必须一致，否则同一个权限在两个页面上位置不一样。
         val groupOrder = HashMap<String, Int>()
         Catalog.permGroups.forEachIndexed { i, g -> groupOrder[g] = i }
@@ -359,7 +367,7 @@ class MainActivity : Activity() {
      *
      * 隐藏系统应用时两个计数都只算看得见的应用 —— 否则徽标写着「12 个」、
      * 点进去只看到 3 个，对不上。
-     * 「按权限」和「新装权限」两页共用这一份，排序结果才会一致。
+     * 「按权限」和「新装应用权限」两页共用这一份，排序结果才会一致。
      */
     private class PermCounts(val granted: HashMap<String, Int>, val declared: HashMap<String, Int>)
 
@@ -431,13 +439,17 @@ class MainActivity : Activity() {
         // 这里不按「改得动」过滤：INTERNET、无障碍、签名权限这些 `pm` 动不了，
         // 但「这个应用申请了没」本身就是信息，点进去会直说能不能改、不能改就
         // 跳系统设置页。过滤掉反而会被当成「系统里没有」。
+        val showUngranted = b.cbUngranted.isChecked
+        var shown = 0
         for (opt in options) {
             val n = grantedCount[opt.name] ?: 0
             val decl = declCount[opt.name] ?: 0
-            // 没人申请的直接不列。系统里上千个权限条目，绝大多数在任何一台机器上
-            // 都没有应用申请过，全列出来只会把真正在用的挤到看不见的地方。
-            // 计数受「显示系统应用」开关影响：关掉时只统计普通应用。
-            if (decl == 0) continue
+            // 没人申请、也没人被授予的直接不列。系统里上千个权限条目，绝大多数
+            // 在任何机器上都没出现过，全列出来只会把真正在用的挤到看不见的地方。
+            if (decl == 0 && n == 0) continue
+            // 取消「显示未授予权限」后只留有应用被允许的那些
+            if (!showUngranted && n == 0) continue
+            shown++
             groups.getOrPut(opt.group) { ArrayList() }.add(
                 permRank(n, decl) to ListItem(
                     title = opt.label,
@@ -464,17 +476,23 @@ class MainActivity : Activity() {
         if (out.isEmpty()) {
             out.add(
                 ListItem(
-                    title = "没有应用申请任何权限",
-                    sub = "勾上「系统应用」或换个搜索条件再看"
+                    title = "没有符合条件的权限",
+                    sub = if (showUngranted) "勾上「系统应用」或换个筛选条件再看"
+                    else "当前只显示有应用被允许的权限，勾上「显示未授予权限」看全部"
                 )
             )
+        }
+        b.tvPermHint.text = when {
+            !hasSnap -> "读取中…"
+            showUngranted -> "共 $shown 项（含未授予）"
+            else -> "共 $shown 项（仅已允许）"
         }
         permAdapter.submit(out)
     }
 
     /**
-     * 「新装权限」页：把所有管得动的权限摊成一张表，每行显示「新装应用时」的动作，
-     * 默认全是「不修改」。
+     * 「新装应用权限」页：把应用真申请过的权限摊成一张表，每行显示「新装应用时」的动作，
+     * 默认全是「不修改」；安装时授予的那些标「改不动」，说明为什么管不了。
      *
      * 以前这一页是「规则列表 + 新增规则按钮」：空表看不出能设什么，得先点按钮、
      * 再在两层的弹窗里挑，挑完才看得到自己设了啥。摊开之后一眼就能扫。
@@ -495,15 +513,36 @@ class MainActivity : Activity() {
             return
         }
 
+        // 和「按权限」页同一套口径：只列真的有应用申请过的权限，
+        // 顺序、分组完全一致。两页列的东西不一样时，用户会以为漏了。
+        val declCount = permCounts().declared
         val groups = LinkedHashMap<String, ArrayList<ListItem>>()
         for (opt in options) {
-            if (!manageableSet.contains(opt.name)) continue
+            val decl = declCount[opt.name] ?: 0
+            if (decl == 0) continue
             val op = Catalog.permToOp[opt.name] ?: ""
+            val can = manageableSet.contains(opt.name)
+            if (!can) {
+                // 安装时授予的普通权限（INTERNET、修改音频设置、读取网络状态…）：
+                // 新装规则对它没有任何作用。照样列出来，但明说「改不动」——
+                // 假装能管比不显示更糟。
+                groups.getOrPut(opt.group) { ArrayList() }.add(
+                    ListItem(
+                        title = opt.label,
+                        sub = opt.name.removePrefix("android.permission.") +
+                            " · $decl 个申请 · 安装时授予，改不动",
+                        badge = "改不动",
+                        badgeColor = getColor(R.color.neutral),
+                        payload = RuleTarget(opt.name, "", opt.label)
+                    )
+                )
+                continue
+            }
             val (badge, color) = newPermBadge(rules, opt.name, op)
             groups.getOrPut(opt.group) { ArrayList() }.add(
                 ListItem(
                     title = opt.label,
-                    sub = opt.name.removePrefix("android.permission."),
+                    sub = opt.name.removePrefix("android.permission.") + " · $decl 个申请",
                     badge = badge,
                     badgeColor = color,
                     payload = RuleTarget(opt.name, op, opt.label)
@@ -542,8 +581,9 @@ class MainActivity : Activity() {
 
         ruleAdapter.submit(out)
         val n = rules.count { it.enabled }
-        b.tvRuleHint.text = "新装应用时的默认动作，默认全部「不修改」；点一行可改成撤销 / 忽略 / 拒绝 / 仅前台。" +
+        b.tvRuleHint.text = "新装应用时的默认动作，默认全部「不修改」；点一行可改成撤销 / 忽略 / 拒绝 / 仅前台允许。" +
             "规则只做收紧，不会自动授权；每个新装应用只自动套一次，之后你手动改的不再被覆盖。" +
+            "标「改不动」的是安装时授予的普通权限，规则对它不起作用。" +
             (if (n == 0) "" else "当前启用了 $n 条。")
     }
 
@@ -611,15 +651,19 @@ class MainActivity : Activity() {
             keys.add("revoke")
         }
         if (t.op.isNotEmpty()) {
-            labels.add("忽略（拒绝但不报错）")
+            labels.add(PermActions.T_IGNORE)
             keys.add("ignore")
-            labels.add("拒绝（报错给应用）")
+            labels.add(PermActions.T_DENY)
             keys.add("deny")
-            labels.add("仅前台允许")
+            labels.add(PermActions.T_FOREGROUND)
             keys.add("foreground")
         }
         if (keys.size == 1) {
-            toast("「${t.label}」既不是运行时权限，也没有可用的 AppOps，改不动")
+            AlertDialog.Builder(this)
+                .setTitle("${t.label} · 改不动")
+                .setMessage(PermActions.noLeverNote(t.perm))
+                .setPositiveButton("知道了", null)
+                .show()
             return
         }
 

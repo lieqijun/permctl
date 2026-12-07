@@ -98,13 +98,12 @@ class AppDetailActivity : Activity() {
             b.ivIcon.visibility = View.GONE
         }
 
-        // ---- 运行时权限 ----
+        // ---- 权限 ----
         b.llPerms.removeAllViews()
-        // 声明过的权限**全部**列出，不再按「目录收录 / 改得动」过滤。
-        // 过滤掉的那些（INTERNET、WAKE_LOCK、签名权限…）正是用户想核对的部分，
-        // 「界面上没有」很容易被当成「系统里没申请」。改不动的点进去会直说原因。
-        // 排序：目录顺序在前、未收录的按拼音排后面。
-        val permList = declared
+        // 声明的 + 系统实际记录的，取并集。有些权限不是应用主动申请来的
+        // （共享 uid、系统预装、被别处授过），只读 requestedPermissions 会漏，
+        // 表现就是「系统里明明有、这个页面上没有」。
+        val permList = (declared + perms.keys).distinct()
             .sortedWith(Comparator<String> { x, y ->
                 val ox = Catalog.permOrder[x] ?: 9999
                 val oy = Catalog.permOrder[y] ?: 9999
@@ -120,38 +119,28 @@ class AppDetailActivity : Activity() {
             // 普通权限 / 签名权限 `pm` 改不动，但很多是「权限 + AppOp 双闸门」，
             // 真正的开关是 appop（悬浮窗、使用情况、修改系统设置、管理全部文件…）
             val op = Catalog.permToOp[name]
-            // 连 appop 都没有的，就只能去系统那个开关页；能跳过去就别让人自己翻
-            val page = if (can || op != null) null else systemPageFor(name)
             addRow(
                 container = b.llPerms,
                 title = PkgRepo.permLabel(this, name),
-                sub = name.removePrefix("android.permission.") + when {
-                    can -> ""
-                    op != null -> " · 用 AppOp 控制"
-                    page != null -> " · 命令改不动，点这里去系统开关"
-                    else -> " · 系统自动授予，改不动"
-                },
+                sub = permSub(name, can, op),
                 state = Catalog.permStateText(st),
                 color = when {
                     st?.granted == true -> getColor(R.color.warn)
                     st?.decided == false -> getColor(R.color.accent)
                     else -> getColor(R.color.neutral)
                 }
-            ) {
-                when {
-                    can -> askPerm(name)
-                    op != null -> askOpForPerm(name, op)
-                    page != null -> openSystemPage(name, page)
-                    else -> toast(
-                        "「${PkgRepo.permLabel(this, name)}」是普通权限，装的时候就定了，" +
-                            "系统和 root 都没有开关能关掉它（能关的都会列在上面）"
-                    )
-                }
-            }
+            ) { askPermActions(name, can, op) }
         }
 
         // ---- AppOps ----
         b.llOps.removeAllViews()
+        // 单条叫 AppOp，`appops` 是读写它们的命令 —— 界面上一句话讲清楚，
+        // 免得把「这个权限靠 appop 控制」理解成两个不同的东西
+        note(
+            b.llOps,
+            "每行是一条 AppOp（系统里的独立开关）；`appops` 是操作它们的命令，" +
+                "副标题里的英文就是这条 AppOp 的名字"
+        )
         // 有记录的 op 全部列出（以前只列目录里认识的那些，用别的工具设过的 op
         // 就成了「改过但看不见」）。目录认识的在前面按目录顺序，其余按名字排。
         val recorded = ops.keys.sortedWith(
@@ -181,16 +170,9 @@ class AppDetailActivity : Activity() {
     }
 
     /**
-     * AppOp 的中文名。
-     *
-     * 目录里手写的那些直接用；目录没收录的（系统新增、厂商定制）回落到
-     * 同名权限的系统翻译 —— `READ_LOGS` 这类 op 名和权限短名刚好一致，
-     * 所以多数未收录的 op 也能显示成中文，而不是一串大写英文。
+     * AppOp 的中文名，统一走目录：目录查不到会按词直译，直译不出来才留英文。
      */
-    private fun opTitle(op: String): String = when {
-        Catalog.isKnownOp(op) -> Catalog.opLabel(op)
-        else -> PkgRepo.permLabel(this, "android.permission.$op")
-    }
+    private fun opTitle(op: String): String = Catalog.opLabel(op)
 
     private fun addRow(
         container: LinearLayout,
@@ -287,52 +269,74 @@ class AppDetailActivity : Activity() {
         }
     }
 
-    private fun askPerm(perm: String) {
+    /**
+     * 权限行的副标题：一眼看出这条权限靠什么开关，以及为什么改不动。
+     */
+    private fun permSub(name: String, can: Boolean, op: String?): String {
+        val short = name.removePrefix("android.permission.")
+        val gated = Catalog.gatedBy[short]
+        val tail = when {
+            can && op != null -> " · 运行时权限 + AppOp"
+            can -> " · 运行时权限"
+            op != null -> " · 由 AppOp 控制"
+            gated != null -> " · 安装时授予 · 实际受" +
+                gated.joinToString("、") { "「" + Catalog.permLabel("android.permission.$it") + "」" } +
+                "控制"
+            else -> " · 安装时授予，命令改不动"
+        }
+        return short + tail
+    }
+
+    /**
+     * 点一行权限：先确认这条 op 在机器上存不存在，再按实际能力给选项。
+     *
+     * 探测要跑 root 命令，所以放 io 线程；探测结果只决定「给不给 AppOp 那几档」，
+     * 不影响运行时权限那几档。
+     */
+    private fun askPermActions(perm: String, canPerm: Boolean, op: String?) {
+        if (op == null) {
+            showPermActionDialog(perm, canPerm, null)
+            return
+        }
+        io.execute {
+            val ok = Shell.opSupported(op)
+            ui.post { showPermActionDialog(perm, canPerm, if (ok) op else null) }
+        }
+    }
+
+    private fun showPermActionDialog(perm: String, canPerm: Boolean, op: String?) {
+        val acts = PermActions.list(canPerm, op != null)
+        if (acts.isEmpty()) {
+            // 真的没有开关：说清原因，有系统开关页就顺手给个入口
+            val page = systemPageFor(perm)
+            AlertDialog.Builder(this)
+                .setTitle("${PkgRepo.permLabel(this, perm)} · 改不动")
+                .setMessage(PermActions.noLeverNote(perm))
+                .setPositiveButton(if (page != null) "打开系统开关" else "知道了") { _, _ ->
+                    if (page != null) openSystemPage(perm, page)
+                }
+                .setNegativeButton("取消", null)
+                .show()
+            return
+        }
         AlertDialog.Builder(this)
             .setTitle(PkgRepo.permLabel(this, perm))
-            .setItems(arrayOf("允许", "拒绝（撤销）")) { _, which ->
-                val want = which == 0
-                val target = pkg
-                io.execute {
-                    Shell.setPerm(target, perm, want)
-                    Catalog.permToOp[perm]?.let { PkgRepo.invalidateOp(it) }
-                    // 回读真相再刷新：pm 失败时也常返回 0，只有重读才知道到底成没成
-                    PkgRepo.refreshPackages(listOf(target))
-                    Dirty.changed = true
-                    reload()
-                }
+            .setItems(acts.map { it.label }.toTypedArray()) { _, which ->
+                runPermAction(perm, op, canPerm, acts[which].key)
             }
             .setNegativeButton("取消", null)
             .show()
     }
 
-    /**
-     * 点一个「用 AppOp 控制」的权限时走这里。
-     *
-     * 先探一次这条 op 在这台机器上到底存不存在（系统版本不同，op 会增删），
-     * 不存在就给一句明确的话，而不是弹出一堆点了没反应的选项。
-     * 探测要跑 root 命令，所以放 io 线程。
-     */
-    private fun askOpForPerm(perm: String, op: String) {
+    private fun runPermAction(perm: String, op: String?, canPerm: Boolean, key: String) {
+        val target = pkg
         io.execute {
-            val supported = Shell.opSupported(op)
-            ui.post {
-                if (supported) {
-                    askOp(op)
-                } else {
-                    // 这台机器没有这条 op（系统版本不同会增删）：能跳系统开关就跳，
-                    // 跳不了才解释一句
-                    val page = systemPageFor(perm)
-                    if (page != null) {
-                        openSystemPage(perm, page)
-                    } else {
-                        toast(
-                            "「${Catalog.permLabel(perm)}」在你这台机器上没有对应的 AppOp：" +
-                                "它不是运行时权限，也没有 appop 可设，命令改不动"
-                        )
-                    }
-                }
-            }
+            PermActions.apply(target, perm, op ?: "", canPerm, key)
+            if (op != null) PkgRepo.invalidateOp(op)
+            // 回读真相再刷新：pm / appops 失败时也常返回 0，只有重读才知道成没成
+            PkgRepo.refreshPackages(listOf(target))
+            Dirty.changed = true
+            reload()
         }
     }
 

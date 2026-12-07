@@ -47,7 +47,13 @@ object PkgRepo {
 
     private val PKG_RE = Regex("""^\s*Package \[([^\]]+)\]""")
 
-    private val OP_RE = Regex("""^\s+([A-Z][A-Z0-9_]+): ([a-z]+)""", RegexOption.MULTILINE)
+    /**
+     * `appops get` 的值。以前只认纯小写英文（`allow`），定制 ROM 打中文
+     * （「使用时允许」）、数字、带后缀（`allow; time=+1h`）时整条解析不出来，
+     * 界面就显示「未设置」或原样吐英文。现在照单全收，交给
+     * [Catalog.normalizeOpMode] 归一。
+     */
+    private val OP_RE = Regex("""^\s+([A-Z][A-Z0-9_]+):\s*(.+)$""", RegexOption.MULTILINE)
 
     /** `pm list permissions -g -d` 里的一行：`permission:android.permission.CAMERA` */
     private val DANGER_RE = Regex("""permission:(android\.permission\.[A-Z0-9_]+)""")
@@ -378,7 +384,10 @@ object PkgRepo {
         if (!ok(pkg)) return out
         val text = RootShell.run("cmd appops get $pkg").text()
         for (m in OP_RE.findAll(text)) {
-            out[m.groupValues[1]] = m.groupValues[2]
+            val raw = m.groupValues[2].trim()
+            if (raw.isEmpty()) continue
+            // 归一后存：界面、排序、徽标都按规范值比较，不会各写各的
+            out[m.groupValues[1]] = Catalog.normalizeOpMode(raw).ifEmpty { raw }
         }
         return out
     }
@@ -509,12 +518,12 @@ object PkgRepo {
     /**
      * 权限的中文名。
      *
-     * 三级回落：
+     * 四级回落：
      *  1. [Catalog] 手写的中文目录 —— 常用权限都在这里
-     *  2. 系统自带的中文名 —— 目录没收录时问 PackageManager 要 `loadLabel`。
-     *     系统权限的中文翻译就在 framework 资源里，LineageOS 上也一样有，
-     *     所以「未收录」的那些也能显示成「接续通话」而不是 `ACCEPT_HANDOVER`。
-     *  3. 常量名（去掉 `android.permission.` 前缀）
+     *  2. 系统自带的中文名 —— 目录没收录时问 PackageManager 要 `loadLabel`
+     *  3. **按词直译** —— 系统只给了英文（`loadLabel` 返回常量名）时，
+     *     用 [Catalog.literalLabel] 逐词翻译成「读取网络状态」这种
+     *  4. 常量名（去掉 `android.permission.` 前缀）
      *
      * 第 2 步会拒绝两种情况：和常量名一样（说明没翻译）、太长（那是描述不是名字）。
      */
@@ -523,12 +532,17 @@ object PkgRepo {
         permLabelCache[name]?.let { return it }
 
         val short = name.removePrefix("android.permission.")
-        var v = short
+        var sys = ""
         try {
             val info = ctx.packageManager.getPermissionInfo(name, 0)
-            val sys = info.loadLabel(ctx.packageManager).toString().trim()
-            if (sys.isNotEmpty() && sys != name && sys != short && sys.length <= 20) v = sys
+            sys = info.loadLabel(ctx.packageManager).toString().trim()
+            if (sys == name || sys == short || sys.length > 20) sys = ""
         } catch (_: Throwable) {
+        }
+        // 系统给的名字是英文（没有汉字）就不如按词直译：用户要的是中文界面
+        val v = when {
+            sys.isNotEmpty() && Catalog.hasCjk(sys) -> sys
+            else -> Catalog.literalLabel(short).ifEmpty { sys.ifEmpty { short } }
         }
         permLabelCache[name] = v
         return v

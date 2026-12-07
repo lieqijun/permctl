@@ -123,17 +123,24 @@ jobs:
         id: ver
         run: |
           set -euo pipefail
-          # versionCode 分两段：
-          #   1000000 + 运行序号  → 测试包（1.0.N-dev），每构建一次 +1，能覆盖上一版
-          #   2000000 + 语义版本  → 正式版（tag），永远高于任何测试包
-          # 之前的测试包是固定的 1000000，所以这里从 1000001 起，装过老包的可以直接覆盖。
+          # 版本名分两条线，互不影响：
+          #   测试包  0.0.<n>-dev   n 从 1 开始，每构建一次 +1
+          #   正式版  1.0.0 起    打 v* tag 时取 tag 上的版本
+          # versionCode 是另一回事，只负责「能覆盖安装」：
+          #   测试包 1000000 + 运行序号（每构建一次 +1，且高于历史测试包的 1000000）
+          #   正式版 2000000 + major*1000000+minor*1000+patch（永远高于测试包）
+          # TEST_FIRST_RUN 是「测试包第一次按 0.0.1 计数」的那次运行序号：
+          # 换成新起点时改这一个数，别的都不用动。
+          TEST_FIRST_RUN=16
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             NAME="${GITHUB_REF_NAME#v}"
             IFS='.' read -r MAJ MIN PAT <<< "$NAME"
-            MAJ=${MAJ:-0}; MIN=${MIN:-0}; PAT=${PAT:-0}
+            MAJ=${MAJ:-1}; MIN=${MIN:-0}; PAT=${PAT:-0}
             CODE=$(( 2000000 + MAJ * 1000000 + MIN * 1000 + PAT ))
           else
-            NAME="1.0.${GITHUB_RUN_NUMBER}-dev"
+            PATCH=$(( GITHUB_RUN_NUMBER - TEST_FIRST_RUN + 1 ))
+            if [ "$PATCH" -lt 1 ]; then PATCH=1; fi
+            NAME="0.0.${PATCH}-dev"
             CODE=$(( 1000000 + GITHUB_RUN_NUMBER ))
           fi
           echo "name=$NAME" >> "$GITHUB_OUTPUT"

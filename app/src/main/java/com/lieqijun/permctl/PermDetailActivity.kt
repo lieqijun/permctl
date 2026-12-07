@@ -213,9 +213,12 @@ class PermDetailActivity : Activity() {
         hints.add("已允许排最上面")
         if (canPerm) hints.add("点一行可设允许 / 撤销 / 每次询问")
         if (op.isNotEmpty() && opOk) {
-            hints.add(if (canPerm) "也能设忽略 / 仅前台" else "这个权限靠 AppOp 控制：可设允许 / 忽略 / 仅前台")
+            hints.add(
+                if (canPerm) "也能设仅前台允许 / 忽略"
+                else "由 AppOp 控制：可设允许 / 忽略 / 仅前台允许"
+            )
         }
-        if (!canPerm && op.isEmpty()) hints.add("系统不给它 AppOp，root 也改不动")
+        if (!canPerm && op.isEmpty()) hints.add("安装时授予，没有可用的开关")
         if (list.isNotEmpty()) hints.add("长按可多选")
         sb.append('\n').append(hints.joinToString(" · "))
 
@@ -274,11 +277,12 @@ class PermDetailActivity : Activity() {
         else -> "已忽略 / 已拒绝 / 未设置（${rows.count { rank(it) == 2 }}）"
     }
 
-    /** 徽标显示「实际生效的状态」，appop 优先于权限授予状态 */
+    /** 徽标显示「实际生效的状态」，appop 优先于权限授予状态；文字与动作选项一致 */
     private fun badgeOf(r: Row): Pair<String, Int> = when (r.mode) {
-        "ignore" -> "已忽略" to getColor(R.color.ok)
-        "deny" -> "已拒绝" to getColor(R.color.bad)
-        "foreground" -> "仅前台" to getColor(R.color.accent)
+        "allow" -> PermActions.T_ALLOW to getColor(R.color.warn)
+        "ignore" -> PermActions.T_IGNORE to getColor(R.color.ok)
+        "deny" -> PermActions.T_DENY to getColor(R.color.bad)
+        "foreground" -> PermActions.T_FOREGROUND to getColor(R.color.accent)
         else -> Catalog.permStateText(r.state) to when {
             r.state?.granted == true -> getColor(R.color.warn)
             r.state != null && !r.state.decided -> getColor(R.color.accent)
@@ -320,60 +324,32 @@ class PermDetailActivity : Activity() {
 
     // ---------------- 改 ----------------
 
-    /** 这个权限能做的动作：运行时权限才给允许/撤销/每次询问，有 appop 才给那四种模式 */
-    private fun actionLabels(): List<String> {
-        val list = ArrayList<String>()
-        if (canPerm) {
-            list.add("允许")
-            list.add("拒绝（撤销权限）")
-            list.add("每次询问（下次使用时重新弹窗）")
-        } else if (op.isNotEmpty() && opOk) {
-            // 悬浮窗、使用情况、修改系统设置这类「普通权限 + appop」的，
-            // pm 改不动，但 appops allow 就是开闸 —— 以前这里根本给不出「允许」
-            list.add("允许（放开 AppOp）")
-        }
-        if (op.isNotEmpty() && opOk) {
-            list.add("忽略（拒绝但不报错）")
-            list.add("仅前台允许")
-            list.add("拒绝（报错给应用）")
-            list.add("恢复默认")
-        }
-        return list
-    }
-
-    /** 与 [actionLabels] 一一对应 */
-    private fun actionKeys(): List<String> {
-        val list = ArrayList<String>()
-        if (canPerm) {
-            list.add("allow")
-            list.add("revoke")
-            list.add("ask")
-        } else if (op.isNotEmpty() && opOk) {
-            list.add("op_allow")
-        }
-        if (op.isNotEmpty() && opOk) {
-            list.add("ignore")
-            list.add("foreground")
-            list.add("deny")
-            list.add("default")
-        }
-        return list
-    }
+    /**
+     * 这个权限能做的动作由 [PermActions] 统一给出：运行时权限才给允许/撤销/每次询问，
+     * 有 appop 才给那几档模式；两个页面（这里和应用详情）拿的是同一份清单，
+     * 文案也逐字相同。
+     */
+    private fun acts(): List<PermActions.Act> = PermActions.list(canPerm, op.isNotEmpty() && opOk)
 
     private fun askOne(pkg: String) {
         askAction(PkgRepo.label(this, pkg), listOf(pkg))
     }
 
     private fun askAction(who: String, pkgs: List<String>) {
-        val labels = actionLabels()
-        if (labels.isEmpty()) {
-            toast("这个权限没法用命令改")
+        val list = acts()
+        if (list.isEmpty()) {
+            // 没有开关就直说原因，别丢一句「没法用命令改」让人猜
+            AlertDialog.Builder(this)
+                .setTitle("$permLabelText · 改不动")
+                .setMessage(PermActions.noLeverNote(perm))
+                .setPositiveButton("知道了", null)
+                .show()
             return
         }
         AlertDialog.Builder(this)
             .setTitle("$permLabelText · $who")
-            .setItems(labels.toTypedArray()) { _, which ->
-                val key = actionKeys()[which]
+            .setItems(list.map { it.label }.toTypedArray()) { _, which ->
+                val key = list[which].key
                 if (key == "revoke") {
                     AlertDialog.Builder(this)
                         .setTitle("撤销")
@@ -389,49 +365,39 @@ class PermDetailActivity : Activity() {
             .show()
     }
 
-    /** 与 [actionKeys] 对应的中文，写提示用 */
-    private fun actionText(key: String): String = when (key) {
-        "allow" -> "允许"
-        "op_allow" -> "允许"
-        "revoke" -> "撤销"
-        "ask" -> "设为每次询问"
-        "ignore" -> "忽略"
-        "deny" -> "拒绝"
-        "foreground" -> "仅前台"
-        "default" -> "恢复默认"
-        else -> key
-    }
-
     private fun runAction(pkgs: List<String>, key: String) {
         val p = perm
         val o = op
+        val can = canPerm
         io.execute {
             var n = 0
             for (pkg in pkgs) {
-                val ok = when (key) {
-                    "allow" -> {
-                        val r = Shell.setPerm(pkg, p, true)
-                        // 权限给了但 appop 还是 ignore 的话等于没给，顺手一起放开
-                        if (o.isNotEmpty()) Shell.setOp(pkg, o, "allow")
-                        r
-                    }
-                    "revoke" -> Shell.setPerm(pkg, p, false)
-                    "ask" -> Shell.resetToAsk(pkg, p)
-                    "op_allow" -> Shell.setOp(pkg, o, "allow")
-                    else -> Shell.setOp(pkg, o, key)
-                }
-                if (ok) n++
+                if (PermActions.apply(pkg, p, o, can, key)) n++
             }
+
+            // 写完回读一次：有些权限（蓝牙广播、附近设备这类）系统在权限检查里
+            // 根本不看 AppOp，`appops set` 返回 0 但模式没变 —— 用户看到的就是
+            // 「改了不生效」。这里把差额数出来，直接说清楚，而不是假装成功。
+            var rejected = 0
+            if (o.isNotEmpty() && key != "ask" && key != "revoke") {
+                PkgRepo.invalidateOp(o)
+                val want = if (key == "op_allow") "allow" else key
+                val now = PkgRepo.opModes(o, force = true)
+                rejected = pkgs.count { pkg -> now[pkg] != null && now[pkg] != want }
+            }
+
             // 改完立刻回读这几个包的真实状态，而不是往缓存里塞一个「猜」的值：
             //  · 界面马上显示真相，不用等下一次全量 dumpsys
             //  · 列表行和缓存始终一致，连续改第二次不会拿旧值把第一次覆盖回去
-            if (o.isNotEmpty()) PkgRepo.invalidateOp(o)
             PkgRepo.refreshPackages(pkgs)
 
-            val what = actionText(key)
+            val what = PermActions.text(key)
             Dirty.changed = true
             ui.post {
-                toast("$what：成功 $n 个，失败 ${pkgs.size - n} 个")
+                val tail = if (rejected > 0) {
+                    "，其中 $rejected 个系统没接受这条 AppOp（这类权限实际由运行时权限控制）"
+                } else ""
+                toast("$what：成功 $n 个，失败 ${pkgs.size - n} 个$tail")
                 // 直接清掉选择再重读，不要先 render 一遍旧状态
                 selected.clear()
                 selectMode = false

@@ -631,9 +631,123 @@ BOOT_COMPLETED|RECEIVE_BOOT_COMPLETED
         out
     }
 
+    /**
+     * 直译词典：权限名 / AppOp 名是由大写英文单词用下划线拼的，
+     * 表里查不到中文时按词逐个翻，拼成「读取网络状态」这种。宁可生硬也不留英文 ——
+     * 界面上出现 `READ_NETWORK_STATUS` 这种串，等于没做汉化。
+     *
+     * 一个词都不认识就整条放弃（返回空串），半中半英比全英文更难读。
+     */
+    private val WORD_ZH: Map<String, String> = """
+ACCESS 访问 ACCOUNT 账户 ACCOUNTS 账户 ACCEPT 接受 ACCESSIBILITY 无障碍 ACTION 操作 ACTIVATE 激活
+ACTIVITY 活动 AD 广告 ADD 添加 ADJUST 调整 ADMIN 管理员 ADVERTISE 广播 AGENT 代理 AIRPLANE 飞行模式
+ALARM 闹钟 ALERT 提醒 ALERTS 提醒 ALL 全部 ALLOW 允许 APPLICATION 应用 APPLICATIONS 应用 APPLY 应用
+APPS 应用 ASSIST 辅助 ASSISTANT 助手 AUDIO 音频 AUTH 认证 AUTHENTICATE 认证 AUTO 自动 AUTOFILL 自动填充
+BACKGROUND 后台 BACKUP 备份 BATTERY 电池 BIND 绑定 BIOMETRIC 生物识别 BLOCK 阻止 BLUETOOTH 蓝牙
+BODY 身体 BOOT 开机 BROADCAST 广播 BROADCASTS 广播 BYPASS 绕过 CACHE 缓存 CALENDAR 日历 CALL 呼叫
+CALLS 通话 CAMERA 相机 CAPABILITY 能力 CAPTION 字幕 CAPTURE 捕获 CARRIER 运营商 CELL 蜂窝
+CERTIFICATE 证书 CHANGE 修改 CHANNEL 频道 CHECK 检查 CHOOSE 选择 CLEAR 清除 CLIPBOARD 剪贴板
+CLOSE 关闭 COARSE 大致 COMMANDS 命令 COMPANION 配套设备 CONDITION 状况 CONFIG 配置 CONFIGURE 配置
+CONNECT 连接 CONNECTED 已连接 CONNECTION 连接 CONNECTIONS 连接 CONTROL 控制 COPY 复制 CREATE 创建
+CREDENTIAL 凭据 CREDENTIALS 凭据 CURRENT 当前 CUSTOM 自定义 DATA 数据 DATABASE 数据库 DATE 日期
+DEBUG 调试 DEFAULT 默认 DELETE 删除 DELIVER 投递 DETECT 检测 DEVICE 设备 DEVICES 设备 DISABLE 停用
+DISMISS 关闭 DISPLAY 显示 DNS DNS DOCUMENTS 文档 DOWNLOADS 下载 DREAM 屏保 EMERGENCY 紧急
+ENABLE 启用 ENFORCE 强制执行 ENROLL 注册 ENTER 进入 ETHERNET 以太网 EVENT 事件 EVENTS 事件
+EXACT 精确 EXECUTE 执行 EXEMPT 豁免 EXEMPTED 已豁免 EXPAND 展开 EXPLICIT 显式 EXTERNAL 外部
+FACTORY 出厂 FEATURE 功能 FEATURES 功能 FILE 文件 FILES 文件 FINE 精确 FINGERPRINT 指纹
+FLASHLIGHT 手电筒 FOLDER 文件夹 FONT 字体 FONTS 字体 FOREGROUND 前台 FULL 完整 GAME 游戏
+GENDER 性别 GET 获取 GLOBAL 全局 GPS GPS GRANT 授予 GROUP 分组 HANDLE 处理 HANDOVER 交接
+HARDWARE 硬件 HEADLESS 无界面 HEALTH 健康 HIBERNATION 休眠 HIDE 隐藏 HIDDEN 隐藏 HIGH 高
+HISTORY 历史 HOLD 保持 HOME 主屏幕 HOTWORD 热词 ICC 智能卡 ICON 图标 ID 标识 IDENTIFIER 标识符
+IDENTIFIERS 标识符 IDENTITY 身份 IGNORE 忽略 IMAGES 图片 IMPLICIT 隐式 IMPORT 导入 INFO 信息
+INJECT 注入 INPUT 输入 INSTALL 安装 INSTALLER 安装器 INSTANT 即时 INTERACT 交互 INTERACTION 交互
+INTERNAL 内部 INTERNET 网络 IPSEC IPsec JOB 任务 JOBS 任务 KEEP 保持 KEY 密钥 KEYBOARD 键盘
+KEYGUARD 锁屏 KEYS 密钥 KEYSTORE 密钥库 KILL 结束 KNOWN 已知 LANGUAGE 语言 LAST 上次
+LAUNCH 启动 LAYOUT 布局 LEGACY 旧版 LIBRARY 媒体库 LIGHT 灯 LIGHTS 灯 LIMIT 限制 LIMITING 限制
+LISTEN 监听 LISTENER 监听器 LOAD 加载 LOADER 加载器 LOCAL 本地 LOCALE 语言区域 LOCATION 位置
+LOCK 锁定 LOCKED 已锁定 LOG 日志 LOGS 日志 LOW 低 MANAGEMENT 管理 MANAGE 管理 MANAGED 受管理
+MANAGER 管理器 MARK 标记 MEDIA 媒体 MEDIA_PROJECTION 屏幕投射 MESSAGE 消息 MESSAGES 消息
+MESSAGING 消息 MICROPHONE 麦克风 MOBILE 移动网络 MOCK 模拟 MODE 模式 MODES 模式 MODIFY 修改
+MONITOR 监视 MOTION 动作 MOUNT 挂载 MOVE 移动 MMS 彩信 MULTICAST 组播 MUSIC 音乐 MUTE 静音
+NAME 名称 NEARBY 附近 NETWORK 网络 NETWORKS 网络 NFC 近场通信 NOTIFICATION 通知 NOTIFICATIONS 通知
+NOTIFY 通知 NUMBERS 号码 OBB OBB OBSERVE 观察 ONGOING 进行中 ONLY 仅 OPEN 打开 OPERATION 操作
+OPS 操作 OPTIMIZATIONS 优化 OPTION 选项 OPTIONS 选项 OUTPUT 输出 OUTGOING 呼出 OVERLAY 悬浮层
+OVERRIDE 覆盖 OWN 自有 OWNERS 所有者 PACKAGE 应用包 PACKAGES 应用包 PASSWORD 密码 PAYMENT 支付
+PEOPLE 联系人 PERFORM 执行 PERMISSION 权限 PERMISSIONS 权限 PERSISTENT 持久 PHONE 电话 PHOTOS 照片
+PICTURE 画中画 PIP 画中画 PLAY 播放 PLAYBACK 播放 POLICY 策略 POST 发送 POWER 电源 PRECISE 精确
+PREFERENCE 偏好 PREFERENCES 偏好 PREFERRED 首选 PREPARE 准备 PRESENCE 在线状态 PREVENT 阻止
+PRINT 打印 PRIVATE 私有 PRIVILEGED 特权 PROCESS 处理 PROCESSES 进程 PROCESSING 处理 PROFILE 资料
+PROFILES 资料 PROJECT 投射 PROJECTION 投射 PROVIDE 提供 PROVIDER 提供方 PROVIDERS 提供方
+PROVISION 配置 PUBLIC 公开 PUBLISH 发布 PUSH 推送 QUERY 查询 QUICK 快速 QUIET 静音 RADIO 无线电
+RANGING 测距 RATE 速率 READ 读取 REBOOT 重启 RECEIVE 接收 RECENTS 最近任务 RECOGNITION 识别
+RECORD 录制 RECORDING 录制 RELEASE 释放 REMOTE 远程 REMOVE 移除 RENAME 重命名 REORDER 重排
+REPORT 上报 REQUEST 请求 RESERVED 保留 RESET 重置 RESPOND 响应 RESTART 重启 RESTORE 恢复
+RESTRICT 限制 RESTRICTED 受限 RESTRICTIONS 限制 RESUME 恢复 RETRIEVE 获取 REVIEW 审核 REVOKE 撤销
+ROLE 角色 ROLES 角色 ROTATE 旋转 ROUTE 路由 ROUTING 路由 RULES 规则 RUN 运行 SAMPLING 采样
+SANDBOX 沙箱 SATELLITE 卫星 SATURATION 饱和度 SAFE 安全 SCAN 扫描 SCHEDULE 定时 SCREEN 屏幕
+SDK SDK SEARCH 搜索 SECURE 安全 SECURITY 安全 SELECTED 已选择 SEND 发送 SENSITIVE 敏感 SENSOR 传感器
+SENSORS 传感器 SERIAL 序列号 SERVICE 服务 SERVICES 服务 SESSION 会话 SESSIONS 会话 SET 设置
+SETTINGS 设置 SETUP 设置 SHARE 共享 SHORTCUT 快捷方式 SHORTCUTS 快捷方式 SHOW 显示 SHUTDOWN 关机
+SIGNAL 发送信号 SIM SIM卡 SIP 网络电话 SMS 短信 SOUND 声音 SOURCES 来源 SPEAKER 扬声器 SPEECH 语音
+SPLIT 拆分 START 启动 STATE 状态 STATES 状态 STATS 统计 STATUS 状态 STICKY 粘性 STOP 停止
+STORAGE 存储 SUBMIT 提交 SUBSCRIBE 订阅 SUBSCRIPTION 订阅 SUGGEST 建议 SUPPRESS 抑制 SUSPEND 挂起
+SWITCH 切换 SYNC 同步 SYSTEM 系统 SYSTEMS 系统 TAKE 获取 TASK 任务 TASKS 任务 TELECOM 电信
+TELEPHONY 电话 TEMPORARY 临时 TEST 测试 TEXT 文本 THEME 主题 TIME 时间 TOAST 悬浮提示 TOGGLE 切换
+TOKEN 令牌 TOKENS 令牌 TRACK 跟踪 TRANSACTION 交易 TRANSACTIONS 交易 TRANSFER 传输 TRANSMIT 发送
+TRIGGER 触发 TRUSTED 受信任 TUNNELS 隧道 TURN 转换 TV 电视 TYPE 类型 UI 界面 UID UID
+UNINSTALL 卸载 UNKNOWN 未知 UNLOCK 解锁 UNMOUNT 卸载 UNSAFE 不安全 UNTRUSTED 不受信任 UPDATE 更新
+USAGE 使用情况 USB USB USE 使用 USER 用户 USERS 用户 UWB 超宽带 VERIFICATION 验证 VERIFY 验证
+VIBRATE 振动 VIDEO 视频 VIEW 视图 VISIBLE 可见 VISUAL 视觉 VOICE 语音 VOICEMAIL 语音信箱
+VOLUME 音量 VPN VPN VR VR WAKE 唤醒 WALLPAPER 壁纸 WAP WAP WATCH 手表 WEARABLE 穿戴设备
+WHITELIST 白名单 WIDGET 小部件 WIFI Wi-Fi WINDOW 窗口 WINDOWS 窗口 WIRELESS 无线 WITHOUT 不写入
+WRITE 写入 ZONE 区域 ZONES 区域
+""".trimIndent().split(Regex("\\s+")).chunked(2).filter { it.size == 2 }.associate { it[0] to it[1] }
+
+    /**
+     * 按词直译一个长长的英文常量名（`READ_NETWORK_STATUS` → 读取网络状态）。
+     * 有任何一个词不认识就返回空串 —— 半中半英读起来比原样更难懂。
+     */
+    fun literalLabel(short: String): String {
+        if (short.isEmpty()) return ""
+        val sb = StringBuilder()
+        for (w in short.split('_')) {
+            if (w.isEmpty()) continue
+            val zh = WORD_ZH[w] ?: return ""
+            sb.append(zh)
+        }
+        return sb.toString()
+    }
+
+    /** 字符串里有没有汉字。系统翻译缺失时 `loadLabel` 会给回英文常量名，用它区分 */
+    fun hasCjk(s: String): Boolean = s.any { it.code in 0x4E00..0x9FFF }
+
     fun isKnownPerm(name: String): Boolean = permMap.containsKey(name)
 
     fun isKnownOp(op: String): Boolean = opMap.containsKey(op)
+
+    /**
+     * 「安装时权限」背后真正的闸门。
+     *
+     * 这类权限（前台服务·相机、高频传感器…）是普通权限，装的时候就定了，
+     * `pm` 和 `appops` 都动不了它。但它们的实际能力往往还挂在另一个运行时权限上：
+     * 前台服务里开相机要 CAMERA，高频采样身体传感器要 BODY_SENSORS。
+     * 想拦住行为，去关那一个才有用 —— 界面上直接写出来，别让人对着
+     * 「改不动」三个字干瞪眼。
+     */
+    val gatedBy: Map<String, List<String>> = mapOf(
+        "FOREGROUND_SERVICE_CAMERA" to listOf("CAMERA"),
+        "FOREGROUND_SERVICE_MICROPHONE" to listOf("RECORD_AUDIO"),
+        "FOREGROUND_SERVICE_LOCATION" to listOf("ACCESS_COARSE_LOCATION", "ACCESS_FINE_LOCATION"),
+        "FOREGROUND_SERVICE_CONNECTED_DEVICE" to listOf("BLUETOOTH_CONNECT"),
+        "FOREGROUND_SERVICE_MEDIA_PROJECTION" to listOf("FOREGROUND_SERVICE"),
+        "FOREGROUND_SERVICE_DATA_SYNC" to listOf("FOREGROUND_SERVICE"),
+        "FOREGROUND_SERVICE_MEDIA_PROCESSING" to listOf("FOREGROUND_SERVICE"),
+        "FOREGROUND_SERVICE_SHORT_SERVICE" to listOf("FOREGROUND_SERVICE"),
+        "HIGH_SAMPLING_RATE_SENSORS" to listOf("BODY_SENSORS"),
+        "BODY_SENSORS_BACKGROUND" to listOf("BODY_SENSORS"),
+        "ACCESS_BACKGROUND_LOCATION" to listOf("ACCESS_COARSE_LOCATION"),
+        "READ_MEDIA_VISUAL_USER_SELECTED" to listOf("READ_MEDIA_IMAGES", "READ_MEDIA_VIDEO")
+    )
 
     /**
      * 中文排序用的比较器。
@@ -656,8 +770,15 @@ BOOT_COMPLETED|RECEIVE_BOOT_COMPLETED
     fun isSensitive(name: String): Boolean =
         permMap.containsKey(name) && !HARMLESS.contains(name.removePrefix(PREFIX))
 
-    fun permLabel(name: String): String =
-        permMap[name]?.label ?: name.removePrefix(PREFIX)
+    /**
+     * 权限中文名。表里没有就按词直译，直译不出来才留英文常量名。
+     * （带 Context 的版本在 PkgRepo 里，会先问系统要自带的中文翻译。）
+     */
+    fun permLabel(name: String): String {
+        permMap[name]?.let { return it.label }
+        val short = name.removePrefix(PREFIX)
+        return literalLabel(short).ifEmpty { short }
+    }
 
     fun permGroup(name: String): String = permMap[name]?.group ?: "其他"
 
@@ -666,11 +787,11 @@ BOOT_COMPLETED|RECEIVE_BOOT_COMPLETED
      *
      * 表里没有的（厂商自己加的 op、将来系统新加的）先按同名权限找一个中文名 ——
      * 绝大多数 op 就是「权限 + op 双闸门」里的那半边，名字一样；
-     * 实在找不到就退回 op 名本身，至少别显示成空白。
+     * 再不行按词直译；实在找不到才退回 op 名。
      */
     fun opLabel(op: String): String = opMap[op]?.label
         ?: permMap[PREFIX + op]?.label
-        ?: op.removePrefix("android:")
+        ?: literalLabel(op).ifEmpty { op.removePrefix("android:") }
 
     fun opGroup(op: String): String = opMap[op]?.group
         ?: permMap[PREFIX + op]?.group
@@ -690,23 +811,48 @@ BOOT_COMPLETED|RECEIVE_BOOT_COMPLETED
         else -> "每次询问"
     }
 
-    /** appop 模式 → 中文 */
-    fun opStateText(mode: String): String = when (mode) {
-        "allow" -> "允许"
-        "ignore" -> "忽略"
-        "deny" -> "拒绝"
-        "foreground" -> "仅前台"
-        "default" -> "默认"
-        "" -> "未设置"
-        else -> mode
+    /**
+     * 把五花八门的写法归一到五个规范模式。
+     *
+     * 来源实在太杂：多数 ROM 的 `cmd appops get` 打 `allow` / `foreground`，
+     * 定制 ROM 会打中文（「使用时允许」）、数字（0–4），或者带后缀（`allow; time=+1h`）。
+     * 以前直接拿原字符串去 `when`,这些全落进 else 被原样显示，
+     * 界面上就出现「使用时允许」这种和菜单里的「仅前台允许」对不上的词。
+     */
+    fun normalizeOpMode(raw: String): String {
+        var t = raw.trim()
+        // `allow; time=+1h2m` 只取分号/逗号前那一段
+        val cut = t.indexOfFirst { it == ';' || it == ',' }
+        if (cut >= 0) t = t.substring(0, cut).trim()
+        t = t.lowercase(Locale.ROOT)
+        if (t.isEmpty()) return ""
+        return when {
+            t == "0" || t.startsWith("allow") || t.contains("已允许") || t == "允许" -> "allow"
+            t == "1" || t.startsWith("ignore") || t.contains("忽略") -> "ignore"
+            t == "2" || t.startsWith("deny") || t.contains("拒绝") -> "deny"
+            t == "4" || t.startsWith("foreground") || t.contains("使用") ||
+                t.contains("仅前台") -> "foreground"
+            t == "3" || t.startsWith("default") || t.contains("默认") -> "default"
+            else -> ""
+        }
+    }
+
+    /** appop 模式 → 中文。文字与 [PermActions.list] 里的选项逐字一致 */
+    fun opStateText(mode: String): String = when (normalizeOpMode(mode)) {
+        "allow" -> PermActions.T_ALLOW
+        "foreground" -> PermActions.T_FOREGROUND
+        "ignore" -> PermActions.T_IGNORE
+        "deny" -> PermActions.T_DENY
+        "default" -> PermActions.T_DEFAULT
+        else -> if (mode.isEmpty()) PermActions.T_UNSET else mode
     }
 
     val OP_MODES: List<String> = listOf("allow", "foreground", "ignore", "deny", "default")
     val OP_MODE_LABELS: List<String> = listOf(
-        "允许",
-        "仅前台允许",
-        "忽略（拒绝但不报错）",
-        "拒绝（报错给应用）",
-        "恢复默认"
+        PermActions.T_ALLOW,
+        PermActions.T_FOREGROUND,
+        PermActions.T_IGNORE,
+        PermActions.T_DENY,
+        PermActions.T_DEFAULT
     )
 }

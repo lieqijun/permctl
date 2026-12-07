@@ -20,6 +20,7 @@ object Store {
     private const val K_WL = "whitelist"
     private const val K_SEEDED = "seeded"
     private const val K_SHOW_SYS = "show_sys"
+    private const val K_SHOW_UNGRANTED = "show_ungranted"
     private const val K_SORT = "sort"
 
     private fun p(c: Context) = c.getSharedPreferences(NAME, Context.MODE_PRIVATE)
@@ -123,5 +124,15 @@ object Store {
 
     fun saveSort(c: Context, v: Int) {
         p(c).edit().putInt(K_SORT, v).apply()
+    }
+
+    /**
+     * 「按权限」页是否连一条都没授予的权限也列出来。默认开 ——
+     * 那些「有人申请但被拒」的正是最想收紧的对象，默认藏起来会让人以为没申请过。
+     */
+    fun showUngranted(c: Context): Boolean = p(c).getBoolean(K_SHOW_UNGRANTED, true)
+
+    fun saveShowUngranted(c: Context, v: Boolean) {
+        p(c).edit().putBoolean(K_SHOW_UNGRANTED, v).apply()
     }
 }

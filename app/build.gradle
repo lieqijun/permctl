@@ -15,9 +15,10 @@ def ksKeyPass = System.getenv("KEYSTORE_KEY_PASSWORD") ?: ksPass
 def hasKeystore = ksPath && ksPass && ksAlias && new File(ksPath).exists()
 
 // ---- 版本号 ----
-// 由 CI 算好后经环境变量传进来：测试包 1000000+运行序号（每次 +1，能覆盖上一版），
-// 正式版 2000000+major*1000000+minor*1000+patch（永远高于测试包）。
-def appVersionName = System.getenv("APP_VERSION_NAME") ?: "1.0.0-dev"
+// 由 CI 算好后经环境变量传进来，本地直接构建就用下面这个默认值：
+//   测试包   0.0.<n>-dev    n 每次构建 +1（versionCode = 1000000 + 运行序号）
+//   正式版   1.0.0 起       打 v* tag（versionCode = 2000000 + 语义版本）
+def appVersionName = System.getenv("APP_VERSION_NAME") ?: "0.0.0-dev"
 def appVersionCode = (System.getenv("APP_VERSION_CODE") ?: "1").toInteger()
 
 android {
