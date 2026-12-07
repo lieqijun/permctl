@@ -37,6 +37,13 @@ class PermDetailActivity : Activity() {
     private var perm = ""
     private var op = ""
 
+    /**
+     * 只有 AppOp、没有对应权限的那些（读取剪贴板这类）走另一条路：
+     * 列的是「这条 op 在哪些应用上被设过」，而不是「谁申请了这个权限」。
+     * Android 从来就没有剪贴板权限，只有 READ_CLIPBOARD / WRITE_CLIPBOARD 两条 op。
+     */
+    private var opOnlyMode = false
+
     /** 在 io 线程按系统权限清单重算，界面线程读 */
     @Volatile
     private var canPerm = false
@@ -72,14 +79,15 @@ class PermDetailActivity : Activity() {
         b.btnBack.setOnClickListener { finish() }
 
         perm = intent.getStringExtra("perm") ?: ""
-        if (perm.isEmpty()) {
+        opOnlyMode = perm.isEmpty()
+        op = if (opOnlyMode) intent.getStringExtra("op") ?: "" else Catalog.permToOp[perm] ?: ""
+        if (perm.isEmpty() && op.isEmpty()) {
             finish()
             return
         }
-        op = Catalog.permToOp[perm] ?: ""
         // 目录里的名字是纯查表；目录没收录的要问 PackageManager 要系统翻译，
         // 那种调用留到 io 线程（load 里）再补上，别在主线程卡一帧
-        permLabelText = Catalog.permLabel(perm)
+        permLabelText = if (opOnlyMode) Catalog.opLabel(op) else Catalog.permLabel(perm)
         b.tvBarTitle.text = permLabelText
 
         adapter = RowAdapter(this)
@@ -135,33 +143,53 @@ class PermDetailActivity : Activity() {
         io.execute {
             // 先拿到系统认定的危险权限清单，「能不能改」以它为准
             PkgRepo.dangerousPerms()
-            canPerm = PkgRepo.changeable(this, perm)
-            permLabelText = PkgRepo.permLabel(this, perm)
+            canPerm = perm.isNotEmpty() && PkgRepo.changeable(this, perm)
+            permLabelText = if (opOnlyMode) Catalog.opLabel(op) else PkgRepo.permLabel(this, perm)
             // 目录里写着的不一定在每台机器上都有（op 会随系统版本增删），探一次
             opOk = op.isEmpty() || Shell.opSupported(op)
 
-            val snap = PkgRepo.snapshotAll()
-            val declared = PkgRepo.declaredAll(this)
-            val modes = if (op.isEmpty()) emptyMap() else PkgRepo.opModes(op)
             val sys = PkgRepo.systemPackages(this)
             val showSys = Store.showSys(this)
-
             val out = ArrayList<Row>()
-            for ((pkg, state) in PkgRepo.declaredHolders(declared, snap, perm)) {
-                val isSys = sys.contains(pkg)
-                if (isSys && !showSys) continue
-                out.add(
-                    Row(
-                        pkg = pkg,
-                        label = PkgRepo.label(this, pkg),
-                        icon = PkgRepo.icon(this, pkg),
-                        state = state,
-                        mode = modes[pkg] ?: "",
-                        system = isSys
+
+            if (opOnlyMode) {
+                // 只列「被显式设过」的应用：query-op 连 default 一起返回，
+                // 把 default 也收进来就是全机三百个应用，列表还不如不列
+                for ((pkg, mode) in PkgRepo.opModes(op)) {
+                    if (mode == "default") continue
+                    val isSys = sys.contains(pkg)
+                    if (isSys && !showSys) continue
+                    out.add(
+                        Row(
+                            pkg = pkg,
+                            label = PkgRepo.label(this, pkg),
+                            icon = PkgRepo.icon(this, pkg),
+                            state = null,
+                            mode = mode,
+                            system = isSys
+                        )
                     )
-                )
+                }
+            } else {
+                val snap = PkgRepo.snapshotAll()
+                val declared = PkgRepo.declaredAll(this)
+                val modes = if (op.isEmpty()) emptyMap() else PkgRepo.opModes(op)
+                for ((pkg, state) in PkgRepo.declaredHolders(declared, snap, perm)) {
+                    val isSys = sys.contains(pkg)
+                    if (isSys && !showSys) continue
+                    out.add(
+                        Row(
+                            pkg = pkg,
+                            label = PkgRepo.label(this, pkg),
+                            icon = PkgRepo.icon(this, pkg),
+                            state = state,
+                            mode = modes[pkg] ?: "",
+                            system = isSys
+                        )
+                    )
+                }
             }
-            // 已允许的排最上面，其次是还没决定的，最后是明确拒绝的；同档按应用名拼音
+            // 允许的排最上面，其次仅前台，再次还没决定的，最后是明确收紧的；同档按应用名拼音
             out.sortWith(
                 compareBy<Row> { rank(it) }
                     .thenComparator { a, b -> Catalog.zhCompare(a.label, b.label) }
@@ -174,22 +202,25 @@ class PermDetailActivity : Activity() {
     }
 
     /**
-     * 排序档位。必须和 [badgeOf] 显示的状态一致 —— 徽标写着「已忽略」的行
-     * 就不能排在「已允许」那一档里，否则整列看起来就是没排序。
+     * 排序档位。必须和 [badgeOf] 显示的状态一致 —— 徽标写着「忽略」的行
+     * 就不能排在「允许」那一档里，否则整列看起来就是没排序。
      *
-     * 以前这里只看 `state.granted`，忽略了 appop：权限是允许的、但 appop 被设成
-     * 忽略/拒绝的应用，徽标显示「已忽略」却仍然混在已允许的最上面。
+     * 四个档位，一个档位只对应一种状态。以前把「每次询问」和「仅前台允许」
+     * 塞进同一档（标题「待询问 / 仅前台」），等于把两种状态混成一堆 ——
+     * 用户看到的就是「允许和每次询问凑在一起」。
      *
-     * 0 = 真正生效的允许
-     * 1 = 仅前台 / 还没问过
-     * 2 = 已忽略 / 已拒绝 / 未设置
+     * 0 = 允许
+     * 1 = 仅前台允许
+     * 2 = 每次询问（用户还没表过态）
+     * 3 = 忽略 / 拒绝 / 未设置
      */
     private fun rank(r: Row): Int = when {
-        r.mode == "ignore" || r.mode == "deny" -> 2
         r.mode == "foreground" -> 1
+        r.mode == "ignore" || r.mode == "deny" || r.mode == "default" -> 3
+        r.mode == "allow" -> 0
         r.state?.granted == true -> 0
-        r.state != null && !r.state.decided -> 1
-        else -> 2
+        r.state != null && !r.state.decided -> 2
+        else -> 3
     }
 
     private fun render(list: List<Row>) {
@@ -197,25 +228,31 @@ class PermDetailActivity : Activity() {
         selected.retainAll(list.map { it.pkg }.toSet())
         if (selected.isEmpty()) selectMode = false
 
-        // 三个档位的数量，和列表的排序档位一一对应，这样「为什么这么排」看得见
+        // 四个档位的数量，和列表的排序档位一一对应，这样「为什么这么排」看得见
         val okN = list.count { rank(it) == 0 }
-        val midN = list.count { rank(it) == 1 }
-        val badN = list.count { rank(it) == 2 }
+        val fgN = list.count { rank(it) == 1 }
+        val askN = list.count { rank(it) == 2 }
+        val badN = list.count { rank(it) == 3 }
         val sb = StringBuilder()
         sb.append(permLabelText).append('\n')
-        sb.append(perm.removePrefix("android.permission."))
-        sb.append(" · ").append(list.size).append(" 个应用申请")
-        if (okN > 0) sb.append("，").append(okN).append(" 个已允许")
-        if (midN > 0) sb.append("，").append(midN).append(" 个待询问/仅前台")
-        if (badN > 0) sb.append("，").append(badN).append(" 个已忽略或拒绝")
+        if (opOnlyMode) {
+            sb.append(op).append(" · ").append(list.size).append(" 个应用设过")
+        } else {
+            sb.append(perm.removePrefix("android.permission."))
+            sb.append(" · ").append(list.size).append(" 个应用申请")
+        }
+        if (okN > 0) sb.append("，").append(okN).append(" 个允许")
+        if (fgN > 0) sb.append("，").append(fgN).append(" 个仅前台允许")
+        if (askN > 0) sb.append("，").append(askN).append(" 个每次询问")
+        if (badN > 0) sb.append("，").append(badN).append(" 个忽略或拒绝")
 
         val hints = ArrayList<String>()
-        hints.add("已允许排最上面")
-        if (canPerm) hints.add("点一行可设允许 / 撤销 / 每次询问")
+        hints.add("允许排最上面")
+        if (canPerm) hints.add("点一行可设允许 / 每次询问 / 拒绝")
         if (op.isNotEmpty() && opOk) {
             hints.add(
-                if (canPerm) "也能设仅前台允许 / 忽略"
-                else "由 AppOp 控制：可设允许 / 忽略 / 仅前台允许"
+                if (canPerm) "也能设仅前台允许 / 忽略 / 恢复默认"
+                else "由 AppOp 控制：可设允许 / 仅前台允许 / 忽略 / 拒绝"
             )
         }
         if (!canPerm && op.isEmpty()) hints.add("安装时授予，没有可用的开关")
@@ -229,8 +266,14 @@ class PermDetailActivity : Activity() {
         if (list.isEmpty()) {
             out.add(
                 ListItem(
-                    title = "没有应用申请这个权限",
-                    sub = if (Store.showSys(this)) "" else "系统应用当前被隐藏，可在「按应用」页勾上「系统应用」"
+                    title = if (opOnlyMode) "没有应用设过这条 AppOp" else "没有应用申请这个权限",
+                    sub = if (opOnlyMode) {
+                        "它默认跟随系统行为；想给某个应用单独设，去「按应用」里点开那个应用"
+                    } else if (Store.showSys(this)) {
+                        ""
+                    } else {
+                        "系统应用当前被隐藏，可在「按应用」页勾上「系统应用」"
+                    }
                 )
             )
         } else {
@@ -270,11 +313,12 @@ class PermDetailActivity : Activity() {
             if (selectMode) "设置选中的 ${selected.size} 个" else "全选"
     }
 
-    /** 分档标题。数量和上面的统计一致 */
+    /** 分档标题。数量和上面的统计一致，一档只写一种状态 */
     private fun tierTitle(rk: Int): String = when (rk) {
-        0 -> "已允许（${rows.count { rank(it) == 0 }}）"
-        1 -> "待询问 / 仅前台（${rows.count { rank(it) == 1 }}）"
-        else -> "已忽略 / 已拒绝 / 未设置（${rows.count { rank(it) == 2 }}）"
+        0 -> "允许（${rows.count { rank(it) == 0 }}）"
+        1 -> PermActions.T_FOREGROUND + "（${rows.count { rank(it) == 1 }}）"
+        2 -> PermActions.T_ASK + "（${rows.count { rank(it) == 2 }}）"
+        else -> "忽略 / 拒绝 / 未设置（${rows.count { rank(it) == 3 }}）"
     }
 
     /** 徽标显示「实际生效的状态」，appop 优先于权限授予状态；文字与动作选项一致 */
@@ -339,9 +383,14 @@ class PermDetailActivity : Activity() {
         val list = acts()
         if (list.isEmpty()) {
             // 没有开关就直说原因，别丢一句「没法用命令改」让人猜
+            val msg = if (opOnlyMode) {
+                "这台机器上没有这条 AppOp（不同系统版本的 op 会增删），所以改不了。"
+            } else {
+                PermActions.noLeverNote(perm)
+            }
             AlertDialog.Builder(this)
                 .setTitle("$permLabelText · 改不动")
-                .setMessage(PermActions.noLeverNote(perm))
+                .setMessage(msg)
                 .setPositiveButton("知道了", null)
                 .show()
             return
@@ -350,10 +399,12 @@ class PermDetailActivity : Activity() {
             .setTitle("$permLabelText · $who")
             .setItems(list.map { it.label }.toTypedArray()) { _, which ->
                 val key = list[which].key
-                if (key == "revoke") {
+                // 「拒绝」在运行时权限上等于撤销权限，会立刻结束目标进程，
+                // 这一步要在执行前说清楚，不能让用户点完才发现应用被杀了
+                if (key == "revoke" || (key == "deny" && canPerm)) {
                     AlertDialog.Builder(this)
-                        .setTitle("撤销")
-                        .setMessage("会立刻结束目标应用进程，这是系统行为。")
+                        .setTitle(PermActions.T_DENY)
+                        .setMessage("会撤销运行时权限，并立刻结束目标应用进程，这是系统行为。")
                         .setPositiveButton("确定") { _, _ -> runAction(pkgs, key) }
                         .setNegativeButton("取消", null)
                         .show()
@@ -379,11 +430,14 @@ class PermDetailActivity : Activity() {
             // 根本不看 AppOp，`appops set` 返回 0 但模式没变 —— 用户看到的就是
             // 「改了不生效」。这里把差额数出来，直接说清楚，而不是假装成功。
             var rejected = 0
-            if (o.isNotEmpty() && key != "ask" && key != "revoke") {
+            if (o.isNotEmpty()) {
+                // 「每次询问」也会把 op 拨回 default，所以缓存一律要作废
                 PkgRepo.invalidateOp(o)
-                val want = if (key == "op_allow") "allow" else key
-                val now = PkgRepo.opModes(o, force = true)
-                rejected = pkgs.count { pkg -> now[pkg] != null && now[pkg] != want }
+                if (key != "ask") {
+                    val want = if (key == "op_allow") "allow" else key
+                    val now = PkgRepo.opModes(o, force = true)
+                    rejected = pkgs.count { pkg -> now[pkg] != null && now[pkg] != want }
+                }
             }
 
             // 改完立刻回读这几个包的真实状态，而不是往缓存里塞一个「猜」的值：

@@ -7,52 +7,59 @@ package com.lieqijun.permctl
  * 各写一份的结果是同一件事叫三个名字 —— 列表徽标写「仅前台」，菜单里叫「仅前台允许」，
  * 用户没法把两边对上。所以动作文案和状态文案在这里各定义一次，
  * 两边都从这里取，改一处就全对上。
+ *
+ * 一条硬规则：**列表徽标上的字，必须能在选项里一字不差地找到**。
+ * 徽标写「已允许」、选项写「允许」这种差别看着小，实际就是「这行到底对应哪个选项」
+ * 说不清 —— 所以状态文案里不再带「已」字。
  */
 object PermActions {
 
     class Act(val key: String, val label: String)
 
-    /** 状态徽标用的文字，与 [list] 里的选项逐字一致（去掉括号里的解释） */
+    /** 状态徽标用的文字，与 [list] 里的选项逐字一致 */
     const val T_ALLOW = "允许"
     const val T_FOREGROUND = "仅前台允许"
     const val T_IGNORE = "忽略"
     const val T_DENY = "拒绝"
     const val T_DEFAULT = "恢复默认"
     const val T_UNSET = "未设置"
+    const val T_ASK = "每次询问"
+    const val T_ONCE = "仅本次"
 
     /**
      * @param canPerm 是运行时权限，`pm grant/revoke` 改得动
      * @param hasOp   有对应的 AppOp，`cmd appops set` 改得动
      *
-     * 两者都成立时不再单列「AppOp 允许」：允许本来就是两边一起放开，
-     * 分成两个「允许」只会让人以为有什么区别。
+     * 两个能力都有时只给一个「允许」和一个「拒绝」：允许本来就是权限和 AppOp
+     * 一起放开、拒绝就是一起收紧，拆成两个同名项只会让人以为有什么区别。
+     * 顺序按「放宽 → 中间态 → 收紧」排，允许和每次询问不挨着。
      */
     fun list(canPerm: Boolean, hasOp: Boolean): List<Act> {
         val out = ArrayList<Act>(7)
-        if (canPerm) {
-            out.add(Act("allow", T_ALLOW))
-            out.add(Act("revoke", "拒绝（撤销权限）"))
-            out.add(Act("ask", "每次询问"))
-        }
+        if (canPerm) out.add(Act("allow", T_ALLOW))
         if (hasOp) {
             if (!canPerm) out.add(Act("op_allow", T_ALLOW))
             out.add(Act("foreground", T_FOREGROUND))
+        }
+        if (canPerm) out.add(Act("ask", T_ASK))
+        if (hasOp) {
             out.add(Act("ignore", T_IGNORE))
             out.add(Act("deny", T_DENY))
             out.add(Act("default", T_DEFAULT))
+        } else if (canPerm) {
+            out.add(Act("revoke", T_DENY))
         }
         return out
     }
 
     /** 动作 → 结果提示里用的说法 */
     fun text(key: String): String = when (key) {
-        "allow", "op_allow" -> "允许"
-        "revoke" -> "撤销权限"
-        "ask" -> "设为每次询问"
-        "foreground" -> "仅前台允许"
-        "ignore" -> "忽略"
-        "deny" -> "拒绝"
-        "default" -> "恢复默认"
+        "allow", "op_allow" -> T_ALLOW
+        "revoke", "deny" -> T_DENY
+        "ask" -> T_ASK
+        "foreground" -> T_FOREGROUND
+        "ignore" -> T_IGNORE
+        "default" -> T_DEFAULT
         else -> key
     }
 
@@ -67,7 +74,8 @@ object PermActions {
      *     （蓝牙广播、附近 Wi-Fi 设备这类就是典型：`appops set ignore` 之后
      *     应用照样能广播），要真的拦住只能把权限撤掉。撤销会结束目标进程，
      *     这是系统行为。
-     *  2. 普通权限没有运行时开关，「拒绝」只能落在 AppOp 上。
+     *  2. 「每次询问」也要把 AppOp 拨回默认。否则之前设成「忽略」的那条还挂着，
+     *     权限清成未决定、AppOp 仍然拦着，界面上「每次询问」等于没生效。
      */
     fun apply(pkg: String, perm: String, op: String, canPerm: Boolean, key: String): Boolean {
         return when (key) {
@@ -82,7 +90,11 @@ object PermActions {
                 op.isNotEmpty() -> Shell.setOp(pkg, op, "deny")
                 else -> false
             }
-            "ask" -> Shell.resetToAsk(pkg, perm)
+            "ask" -> {
+                var ok = Shell.resetToAsk(pkg, perm)
+                if (op.isNotEmpty()) ok = Shell.setOp(pkg, op, "default") || ok
+                ok
+            }
             else -> {
                 if (op.isEmpty()) return false
                 var ok = Shell.setOp(pkg, op, key)
@@ -95,12 +107,11 @@ object PermActions {
     }
 
     /**
-     * 「命令改不动」的权限，说清楚到底为什么。
+     * 「命令改不动」的权限，说清楚到底为什么、以及还能怎么办。
      *
      * 以前只有一句「这个权限没法用命令改」，用户没法判断是工具没做还是系统不给。
-     * 实际情况分两种：安装时授予的普通权限（系统在安装那一刻就给了，没有运行时开关），
-     * 或者签名权限（状态在 secure settings 里）。前者往往还有一个真正管用的闸门，
-     * 一并说出来。
+     * 只说「系统不给」也不够 —— 用户接下来一定会问「那我怎么才能关掉它」。
+     * 所以除了原因，把三条真正可行的路一并写出来。
      */
     fun noLeverNote(perm: String): String {
         val short = perm.removePrefix("android.permission.")
@@ -113,6 +124,12 @@ object PermActions {
             sb.append(gated.joinToString("」「") { Catalog.permLabel("android.permission.$it") })
             sb.append("」上。想拦住行为，去关那一个才有用。")
         }
+        sb.append("\n\n真要改掉它，只有这几条路：")
+        sb.append("\n① 它有对应 AppOp 的话，改那条 AppOp（这算「拦行为」，不是「撤权限」）；")
+        sb.append("\n② 停用或卸载这个应用；")
+        sb.append("\n③ 改 APK 的 AndroidManifest.xml 去掉这条声明，重新签名安装。")
+        sb.append("\n用 root 直接改 /data/system/packages.xml 里的授予记录不推荐：")
+        sb.append("系统会在应用升级或重装时按权限等级重新算一遍，改了也留不住。")
         return sb.toString()
     }
 }

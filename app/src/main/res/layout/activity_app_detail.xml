@@ -91,6 +91,22 @@
                 </LinearLayout>
             </LinearLayout>
 
+            <EditText
+                android:id="@+id/etSearch"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginLeft="10dp"
+                android:layout_marginTop="10dp"
+                android:layout_marginRight="10dp"
+                android:background="@color/card"
+                android:hint="搜索这个应用的权限或 AppOp"
+                android:inputType="text"
+                android:maxLines="1"
+                android:padding="10dp"
+                android:textColor="@color/text_primary"
+                android:textColorHint="@color/text_secondary"
+                android:textSize="14sp" />
+
             <TextView
                 android:id="@+id/tvPermHead"
                 android:layout_width="match_parent"
@@ -122,6 +138,32 @@
                 android:text="AppOp 开关（命令行里叫 appops）"
                 android:textColor="@color/text_secondary"
                 android:textSize="12sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@color/card"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingLeft="14dp"
+                android:paddingRight="10dp">
+
+                <TextView
+                    android:id="@+id/tvOpHint"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="11sp" />
+
+                <CheckBox
+                    android:id="@+id/cbAllOps"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="显示全部"
+                    android:textColor="@color/text_primary"
+                    android:textSize="12sp" />
+            </LinearLayout>
 
             <LinearLayout
                 android:id="@+id/llOps"

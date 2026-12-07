@@ -313,6 +313,7 @@ object Catalog {
 相机与麦克风|PHONE_CALL_CAMERA|通话摄像头
 隐私读取|READ_CLIPBOARD|读取剪贴板
 隐私读取|WRITE_CLIPBOARD|写入剪贴板
+隐私读取|GET_INSTALLED_APPS|读取已安装应用
 隐私读取|READ_CONTACTS|读取联系人
 隐私读取|WRITE_CONTACTS|修改联系人
 隐私读取|READ_CALL_LOG|读取通话记录
@@ -476,6 +477,21 @@ object Catalog {
 
     private val permMap: Map<String, Perm> = perms.associateBy { it.name }
     private val opMap: Map<String, Op> = ops.associateBy { it.name }
+
+    /**
+     * 没有对应权限、只能靠 AppOp 管的开关。
+     *
+     * 剪贴板是最典型的：Android 从来就没有 `READ_CLIPBOARD` 权限，
+     * 只有 `READ_CLIPBOARD` / `WRITE_CLIPBOARD` 两条 AppOp。所以「按权限」页
+     * 无论怎么翻都看不到「剪贴板」—— 不是漏了，是它压根不叫权限。
+     * 这几条单独成一组列出来，点进去能看哪些应用被设过、也能改。
+     */
+    val opOnly: List<String> = listOf(
+        "READ_CLIPBOARD", "WRITE_CLIPBOARD", "GET_INSTALLED_APPS",
+        "RUN_IN_BACKGROUND", "RUN_ANY_IN_BACKGROUND",
+        "MONITOR_LOCATION", "PLAY_AUDIO", "TAKE_AUDIO_FOCUS",
+        "MUTE_MICROPHONE", "PROJECT_MEDIA", "TOAST_WINDOW"
+    )
 
     /** 应用详情里固定显示的常用项：`cmd appops get` 只列已经写过的 op，剩下的靠这张表兜住 */
     val commonOps: List<String> = listOf(
@@ -701,21 +717,57 @@ VIBRATE 振动 VIDEO 视频 VIEW 视图 VISIBLE 可见 VISUAL 视觉 VOICE 语�
 VOLUME 音量 VPN VPN VR VR WAKE 唤醒 WALLPAPER 壁纸 WAP WAP WATCH 手表 WEARABLE 穿戴设备
 WHITELIST 白名单 WIDGET 小部件 WIFI Wi-Fi WINDOW 窗口 WINDOWS 窗口 WIRELESS 无线 WITHOUT 不写入
 WRITE 写入 ZONE 区域 ZONES 区域
+
+ACCOUNTING 统计 ACROSS 跨 ACTIVITIES 活动 ADMINS 管理员 ALWAYS 始终 AMBIENT 环境
+AND 与 ANIMATION 动画 ANSWER 接听 ANY 任意 APN APN APP 应用 APPWIDGET 桌面小部件
+ARCHIVE 归档 BAR 栏 BASIC 基础 BG 后台 BLOBS 数据 BUFFER 缓冲 BUTTONS 按键 BY 由
+CAR 车载 CATEGORY 分类 CELLS 小区 CERTIFICATES 证书 CHECKIN checkin CHOOSER 选择器
+COLORIZED 彩色 COMPATIBILITY 兼容 COMPLETED 完成 COMPLEXITY 复杂度 CONDITIONS 状况
+CONFIRMATION 确认 CONTACT 联系人 CONTACTS 联系人 CONTENT 内容 CONTROLS 控件
+DECISIONS 决策 DEPRECATED 已废弃 DETAILS 详情 DICTIONARY 词典 DIRECTORY 目录
+DISMISSIBLE 可关闭 DISK 磁盘 DRM DRM DUMP 转储 E2EE 端到端 EMBMS eMBMS ESTABLISH 建立
+EXTERNALLY 外部 EXTRA 额外 FEEDS 订阅源 FILESYSTEM 文件系统 FINANCIAL 金融
+FINISH 结束 FLINGER SurfaceFlinger FM FM FOCUS 焦点 FOR 用于 FRAME 帧 FROM 来自
+GRAMMATICAL 语法 GSERVICES Google 服务 HEART 心率 HINTS 提示 IF 如果 IMS IMS IN 在
+INCOMING 呼入 INITIATED 发起 INTENT 意图 INTENTS 意图 IR 红外 ISOLATED 隔离 MAP MAP
+MASTER 主 METHOD 方法 MIDI MIDI MTP MTP NEIGHBORING 邻近 NO 无 OEM OEM ON 于
+OP 操作 OXYGEN 血氧 PARTIAL 部分 PLANS 套餐 PLATFORM 平台 PROPERTIES 属性 RAPID 快速
+RECOVERY 恢复 REDIRECTION 转接 REGISTER 注册 REMOTEVIEWS 远程视图 RESOURCE 资源
+RESTRICTION 限制 RING 铃声 SANDBOXED 沙箱 SCALE 缩放 SCOPED 范围 SCREENING 筛选
+SCREENSHOT 截图 SELF 自身 SHORT 短 SIZE 大小 SKIN 皮肤 SOCIAL 社交
+SOUNDTRIGGER 声音触发 SOURCE 来源 SPECIAL 特殊 STK STK STREAM 流 STRUCTURE 结构
+SUBSCRIBED 已订阅 SUBSTITUTE 替换 SURFACE Surface SUSPENDED 已挂起 SUSPENSION 挂起
+SWITCHES 切换 TARGET 目标 TEMPERATURE 温度 TESTING 测试 THROTTLING 限制 TILE 磁贴
+UCE UCE UNARCHIVAL 解除归档 UNUSED 未使用 VIA 通过 VIBRATOR 振动器 WATCHER 监视器
+WITH 与
 """.trimIndent().split(Regex("\\s+")).chunked(2).filter { it.size == 2 }.associate { it[0] to it[1] }
 
     /**
      * 按词直译一个长长的英文常量名（`READ_NETWORK_STATUS` → 读取网络状态）。
-     * 有任何一个词不认识就返回空串 —— 半中半英读起来比原样更难懂。
+     *
+     * 以前只要有一个词不认识就整条放弃，结果是系统新加的权限、厂商自定义的权限
+     * 全片显示英文常量名 —— 用户看到的就是「还有没汉化的权限」。
+     * 现在认识的词照翻、不认识的词原样留着（`READ_FOO_BAR` → 读取FOO BAR），
+     * 只有整条一个词都不认识才返回空串（那种情况译出来也只有英文，不如直接给常量名）。
+     * 纯数字段（`DEPRECATED_2`）原样拼上。
      */
     fun literalLabel(short: String): String {
         if (short.isEmpty()) return ""
         val sb = StringBuilder()
+        var hit = false
         for (w in short.split('_')) {
             if (w.isEmpty()) continue
-            val zh = WORD_ZH[w] ?: return ""
-            sb.append(zh)
+            val zh = WORD_ZH[w]
+            if (zh != null) {
+                sb.append(zh)
+                hit = true
+            } else if (w.all { it.isDigit() }) {
+                sb.append(w)
+            } else {
+                sb.append(w).append(' ')
+            }
         }
-        return sb.toString()
+        return if (hit) sb.toString().trim() else ""
     }
 
     /** 字符串里有没有汉字。系统翻译缺失时 `loadLabel` 会给回英文常量名，用它区分 */
@@ -800,15 +852,19 @@ WRITE 写入 ZONE 区域 ZONES 区域
     /**
      * 权限状态 → 中文。
      *
-     * 注意「已拒绝」和「每次询问」是两回事：前者用户明确关掉了，应用再请求也不弹窗；
+     * 注意「拒绝」和「每次询问」是两回事：前者用户明确关掉了，应用再请求也不弹窗；
      * 后者用户还没做过选择，应用下次用到时会弹窗问一次。
+     *
+     * 文案一律取自 [PermActions]，和菜单里的选项逐字一致 ——
+     * 这里曾经写「已允许」「已拒绝」，菜单里写「允许」「拒绝」，
+     * 同一件事两个说法，用户对不上。
      */
     fun permStateText(s: PermState?): String = when {
-        s == null -> "未设置"
-        s.granted && s.oneTime -> "仅本次"
-        s.granted -> "已允许"
-        s.decided -> "已拒绝"
-        else -> "每次询问"
+        s == null -> PermActions.T_UNSET
+        s.granted && s.oneTime -> PermActions.T_ONCE
+        s.granted -> PermActions.T_ALLOW
+        s.decided -> PermActions.T_DENY
+        else -> PermActions.T_ASK
     }
 
     /**

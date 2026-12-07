@@ -127,10 +127,11 @@ object Store {
     }
 
     /**
-     * 「按权限」页是否连一条都没授予的权限也列出来。默认开 ——
-     * 那些「有人申请但被拒」的正是最想收紧的对象，默认藏起来会让人以为没申请过。
+     * 「按权限」页是否连一条都没授予的权限也列出来。默认关 ——
+     * 打开时一眼扫到的是「有人被允许」的权限，这才是按权限查看时最常找的；
+     * 想看「谁申请了但没给」再勾上，勾了就是全量。
      */
-    fun showUngranted(c: Context): Boolean = p(c).getBoolean(K_SHOW_UNGRANTED, true)
+    fun showUngranted(c: Context): Boolean = p(c).getBoolean(K_SHOW_UNGRANTED, false)
 
     fun saveShowUngranted(c: Context, v: Boolean) {
         p(c).edit().putBoolean(K_SHOW_UNGRANTED, v).apply()

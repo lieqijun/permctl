@@ -31,6 +31,10 @@ class MainActivity : Activity() {
     private var query = ""
     private var sort = SORT_NAME
 
+    /** 「按权限」「新装应用权限」两页各自的搜索词，互不影响 */
+    private var permQuery = ""
+    private var ruleQuery = ""
+
     /**
      * 「按权限」「新装应用权限」两页共用的权限清单，在 io 线程算好后给界面线程读。
      *
@@ -86,13 +90,31 @@ class MainActivity : Activity() {
             renderApps()
         }
 
-        // 「按权限」页：默认把「有人申请但未授予」的也列出来（那正是最想收紧的），
-        // 取消勾选就只看真正有应用被允许的权限。
+        // 「按权限」页：默认只列有应用被允许的权限。想连「有人申请但没给」的一起看，
+        // 勾上「显示未授予权限」就变成全量。
         b.cbUngranted.isChecked = Store.showUngranted(this)
         b.cbUngranted.setOnCheckedChangeListener { _, checked ->
             Store.saveShowUngranted(this, checked)
             renderPerms()
         }
+
+        b.etPermSearch.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                permQuery = s?.toString()?.trim()?.lowercase() ?: ""
+                renderPerms()
+            }
+        })
+
+        b.etRuleSearch.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                ruleQuery = s?.toString()?.trim()?.lowercase() ?: ""
+                renderNewPerms()
+            }
+        })
 
         sort = Store.sort(this)
         b.tvSort.setOnClickListener { pickSort() }
@@ -114,9 +136,14 @@ class MainActivity : Activity() {
         }
 
         b.lvPerms.setOnItemClickListener { _, _, pos, _ ->
-            val perm = (permAdapter.getItem(pos) as ListItem).payload as? String
-            if (perm != null) {
-                startActivity(Intent(this, PermDetailActivity::class.java).putExtra("perm", perm))
+            when (val p = (permAdapter.getItem(pos) as ListItem).payload) {
+                is String -> startActivity(
+                    Intent(this, PermDetailActivity::class.java).putExtra("perm", p)
+                )
+                // 没有对应权限、只有 AppOp 的那些（剪贴板读写…）：按 op 打开详情
+                is OpTarget -> startActivity(
+                    Intent(this, PermDetailActivity::class.java).putExtra("op", p.op)
+                )
             }
         }
 
@@ -336,6 +363,9 @@ class MainActivity : Activity() {
      */
     private class RuleTarget(val perm: String, val op: String, val label: String)
 
+    /** 「按权限」页里只有 AppOp 的那些行（剪贴板读写、后台运行…） */
+    private class OpTarget(val op: String)
+
     /**
      * 全部权限：目录收录的 + 已装应用实际申请过但目录没收录的。
      *
@@ -440,15 +470,23 @@ class MainActivity : Activity() {
         // 但「这个应用申请了没」本身就是信息，点进去会直说能不能改、不能改就
         // 跳系统设置页。过滤掉反而会被当成「系统里没有」。
         val showUngranted = b.cbUngranted.isChecked
+        val q = permQuery
         var shown = 0
         for (opt in options) {
+            if (q.isNotEmpty() &&
+                !opt.label.lowercase().contains(q) &&
+                !opt.name.lowercase().contains(q)
+            ) continue
             val n = grantedCount[opt.name] ?: 0
             val decl = declCount[opt.name] ?: 0
-            // 没人申请、也没人被授予的直接不列。系统里上千个权限条目，绝大多数
+            // 没搜索时：没人申请、也没人被授予的直接不列。系统里上千个权限条目，绝大多数
             // 在任何机器上都没出现过，全列出来只会把真正在用的挤到看不见的地方。
-            if (decl == 0 && n == 0) continue
-            // 取消「显示未授予权限」后只留有应用被允许的那些
-            if (!showUngranted && n == 0) continue
+            // 搜了就是明确想找它，哪怕这台机器上没人用也列出来。
+            if (q.isEmpty()) {
+                if (decl == 0 && n == 0) continue
+                // 没勾「显示未授予权限」时只留有应用被允许的那些
+                if (!showUngranted && n == 0) continue
+            }
             shown++
             groups.getOrPut(opt.group) { ArrayList() }.add(
                 permRank(n, decl) to ListItem(
@@ -473,19 +511,47 @@ class MainActivity : Activity() {
             out.add(ListItem(title = g, header = true))
             out.addAll(sortInGroup(items))
         }
+
+        // 只有 AppOp、没有对应权限的那些（剪贴板读写、后台运行…）。
+        // 这组以前完全不在「按权限」页出现，用户搜「剪贴板」永远搜不到 ——
+        // 因为 Android 压根没有剪贴板权限，只有两条同名 AppOp。
+        val opOnly = Catalog.opOnly.filter { op ->
+            q.isEmpty() ||
+                Catalog.opLabel(op).lowercase().contains(q) ||
+                op.lowercase().contains(q)
+        }
+        if (opOnly.isNotEmpty()) {
+            out.add(ListItem(title = "没有对应权限的 AppOp", header = true))
+            for (op in opOnly) {
+                out.add(
+                    ListItem(
+                        title = Catalog.opLabel(op),
+                        sub = "$op · 这类没有权限可申请，只有 AppOp 开关",
+                        badge = "AppOp",
+                        badgeColor = getColor(R.color.neutral),
+                        payload = OpTarget(op)
+                    )
+                )
+            }
+        }
+
         if (out.isEmpty()) {
             out.add(
                 ListItem(
-                    title = "没有符合条件的权限",
-                    sub = if (showUngranted) "勾上「系统应用」或换个筛选条件再看"
-                    else "当前只显示有应用被允许的权限，勾上「显示未授予权限」看全部"
+                    title = if (q.isEmpty()) "没有符合条件的权限" else "没搜到「$q」",
+                    sub = when {
+                        q.isNotEmpty() -> "换中文名或英文常量名试试，例如「剪贴板」或 CLIPBOARD"
+                        showUngranted -> "勾上「系统应用」或换个筛选条件再看"
+                        else -> "当前只显示有应用被允许的权限，勾上「显示未授予权限」看全部"
+                    }
                 )
             )
         }
         b.tvPermHint.text = when {
             !hasSnap -> "读取中…"
+            q.isNotEmpty() -> "搜索「$q」：$shown 项权限"
             showUngranted -> "共 $shown 项（含未授予）"
-            else -> "共 $shown 项（仅已允许）"
+            else -> "共 $shown 项（仅允许）"
         }
         permAdapter.submit(out)
     }
@@ -517,9 +583,14 @@ class MainActivity : Activity() {
         // 顺序、分组完全一致。两页列的东西不一样时，用户会以为漏了。
         val declCount = permCounts().declared
         val groups = LinkedHashMap<String, ArrayList<ListItem>>()
+        val q = ruleQuery
         for (opt in options) {
+            if (q.isNotEmpty() &&
+                !opt.label.lowercase().contains(q) &&
+                !opt.name.lowercase().contains(q)
+            ) continue
             val decl = declCount[opt.name] ?: 0
-            if (decl == 0) continue
+            if (q.isEmpty() && decl == 0) continue
             val op = Catalog.permToOp[opt.name] ?: ""
             val can = manageableSet.contains(opt.name)
             if (!can) {
@@ -559,13 +630,19 @@ class MainActivity : Activity() {
         // 只有 appop、没有对应权限的那些（剪贴板、后台运行…）也得列出来，
         // 否则这类规则既设不了，以前设过的也看不见、删不掉。
         val opOnly = LinkedHashSet<String>()
+        for (o in Catalog.opOnly) opOnly.add(o)
         for (o in Catalog.commonOps) if (!Catalog.opPermHint.containsKey(o)) opOnly.add(o)
         for (r in rules) {
             if (r.kind == KIND_OP && !Catalog.opPermHint.containsKey(r.key)) opOnly.add(r.key)
         }
-        if (opOnly.isNotEmpty()) {
+        val opOnlyShown = opOnly.filter { op ->
+            q.isEmpty() ||
+                Catalog.opLabel(op).lowercase().contains(q) ||
+                op.lowercase().contains(q)
+        }
+        if (opOnlyShown.isNotEmpty()) {
             out.add(ListItem(title = "仅 AppOps（没有对应的权限）", header = true))
-            for (op in opOnly.sortedBy { Catalog.opOrder[it] ?: 9999 }) {
+            for (op in opOnlyShown.sortedBy { Catalog.opOrder[it] ?: 9999 }) {
                 val (badge, color) = newPermBadge(rules, "", op)
                 out.add(
                     ListItem(
@@ -577,6 +654,15 @@ class MainActivity : Activity() {
                     )
                 )
             }
+        }
+
+        if (out.isEmpty()) {
+            out.add(
+                ListItem(
+                    title = "没搜到「$q」",
+                    sub = "换中文名或英文常量名试试，例如「剪贴板」或 CLIPBOARD"
+                )
+            )
         }
 
         ruleAdapter.submit(out)

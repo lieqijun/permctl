@@ -10,6 +10,8 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.View
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -31,6 +33,18 @@ class AppDetailActivity : Activity() {
     private val ui = Handler(Looper.getMainLooper())
     private var pkg = ""
 
+    /** 搜索词（中文名 / 英文常量都匹配） */
+    private var filter = ""
+
+    /** 是否连「这个应用没申请对应权限」的 AppOp 也列出来，默认关 */
+    private var allOps = false
+
+    /** 最近一次读到的数据。搜索、切「显示全部」都拿它重绘，不重新跑 root 命令 */
+    private var loaded = false
+    private var curDeclared: List<String> = emptyList()
+    private var curPerms: Map<String, PermState> = emptyMap()
+    private var curOps: Map<String, String> = emptyMap()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         b = ActivityAppDetailBinding.inflate(layoutInflater)
@@ -42,6 +56,20 @@ class AppDetailActivity : Activity() {
         if (pkg.isEmpty()) {
             finish()
             return
+        }
+
+        b.etSearch.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                filter = s?.toString()?.trim()?.lowercase() ?: ""
+                if (loaded) draw()
+            }
+        })
+        b.cbAllOps.isChecked = false
+        b.cbAllOps.setOnCheckedChangeListener { _, checked ->
+            allOps = checked
+            if (loaded) draw()
         }
 
         b.btnRevokeAll.setOnClickListener { confirmRevokeAll() }
@@ -98,12 +126,43 @@ class AppDetailActivity : Activity() {
             b.ivIcon.visibility = View.GONE
         }
 
+        // 存下这一份数据：搜索和「显示全部」都靠它重绘，
+        // 不然每敲一个字都要重跑一次 dumpsys + appops，键盘都跟不上
+        curDeclared = declared
+        curPerms = perms
+        curOps = ops
+        loaded = true
+        draw()
+    }
+
+    /**
+     * 按当前搜索词和「显示全部」开关画两段列表。
+     *
+     * AppOps 段默认只留「和这个应用申请过的权限有关」的那些：
+     * `cmd appops get` 会把系统给这个 uid 记过的一切都吐出来，
+     * 里面大量 op 对应的是它根本没申请的权限（系统预装、共享 uid、别处设过）。
+     * 全列出来的结果就是用户说的「AppOp 现在不是他申请的权限」。
+     */
+    private fun draw() {
+        val q = filter
+        val permSet = (curDeclared + curPerms.keys).toSet()
+
+        fun match(text: String, name: String): Boolean =
+            q.isEmpty() || text.lowercase().contains(q) || name.lowercase().contains(q)
+
+        /** 这条 op 是不是这个应用「用得上」的：没有对应权限的（剪贴板等）一律算 */
+        fun relevant(op: String): Boolean {
+            val p = Catalog.opPermHint[op] ?: return true
+            return permSet.contains(p)
+        }
+
         // ---- 权限 ----
         b.llPerms.removeAllViews()
         // 声明的 + 系统实际记录的，取并集。有些权限不是应用主动申请来的
         // （共享 uid、系统预装、被别处授过），只读 requestedPermissions 会漏，
         // 表现就是「系统里明明有、这个页面上没有」。
-        val permList = (declared + perms.keys).distinct()
+        val permList = (curDeclared + curPerms.keys).distinct()
+            .filter { match(PkgRepo.permLabel(this, it), it.removePrefix("android.permission.")) }
             .sortedWith(Comparator<String> { x, y ->
                 val ox = Catalog.permOrder[x] ?: 9999
                 val oy = Catalog.permOrder[y] ?: 9999
@@ -111,10 +170,13 @@ class AppDetailActivity : Activity() {
                 else Catalog.zhCompare(PkgRepo.permLabel(this, x), PkgRepo.permLabel(this, y))
             })
         if (permList.isEmpty()) {
-            note(b.llPerms, "这个应用没有申请任何权限")
+            note(
+                b.llPerms,
+                if (q.isEmpty()) "这个应用没有申请任何权限" else "没有匹配「$q」的权限"
+            )
         }
         for (name in permList) {
-            val st = perms[name]
+            val st = curPerms[name]
             val can = PkgRepo.changeable(this, name)
             // 普通权限 / 签名权限 `pm` 改不动，但很多是「权限 + AppOp 双闸门」，
             // 真正的开关是 appop（悬浮窗、使用情况、修改系统设置、管理全部文件…）
@@ -134,31 +196,39 @@ class AppDetailActivity : Activity() {
 
         // ---- AppOps ----
         b.llOps.removeAllViews()
-        // 单条叫 AppOp，`appops` 是读写它们的命令 —— 界面上一句话讲清楚，
-        // 免得把「这个权限靠 appop 控制」理解成两个不同的东西
-        note(
-            b.llOps,
-            "每行是一条 AppOp（系统里的独立开关）；`appops` 是操作它们的命令，" +
-                "副标题里的英文就是这条 AppOp 的名字"
-        )
-        // 有记录的 op 全部列出（以前只列目录里认识的那些，用别的工具设过的 op
-        // 就成了「改过但看不见」）。目录认识的在前面按目录顺序，其余按名字排。
-        val recorded = ops.keys.sortedWith(
-            compareBy<String> { Catalog.opOrder[it] ?: 9999 }.thenBy { it }
-        )
-        // `appops get` 只列有记录的 op，常用项靠目录补齐，否则界面上一片空
-        val extra = Catalog.commonOps.filter { !ops.containsKey(it) }
+        // 有记录的 op 里，只留和已申请权限有关的；「显示全部」才把剩下的也摆出来。
+        // 目录认识的在前面按目录顺序，其余按名字排。
+        val recorded = curOps.keys
+            .filter { match(Catalog.opLabel(it), it) }
+            .filter { allOps || relevant(it) }
+            .sortedWith(compareBy<String> { Catalog.opOrder[it] ?: 9999 }.thenBy { it })
+        // `appops get` 只列有记录的 op，常用项靠目录补齐，否则界面上一片空。
+        // 补齐项同样要过滤：给一个没申请存储权限的应用补「读取存储」纯属噪音。
+        val extra = Catalog.commonOps.filter { op ->
+            val p = Catalog.opPermHint[op]
+            !curOps.containsKey(op) && match(Catalog.opLabel(op), op) &&
+                (allOps || p == null || permSet.contains(p))
+        }
         val all = recorded + extra
+        val scope = if (allOps) "系统里全部的 AppOp" else "只列出与它申请过的权限有关的 AppOp"
+        b.tvOpHint.text = if (q.isEmpty()) {
+            "$scope；勾「显示全部」看其余记录"
+        } else {
+            "$scope · 搜索「$q」"
+        }
         if (all.isEmpty()) {
-            note(b.llOps, "没有可显示的 AppOps")
+            note(
+                b.llOps,
+                if (q.isEmpty()) "没有相关的 AppOp" else "没有匹配「$q」的 AppOp"
+            )
         }
         for (op in all) {
-            val mode = ops[op] ?: ""
+            val mode = curOps[op] ?: ""
             addRow(
                 container = b.llOps,
                 title = opTitle(op),
                 sub = op,
-                state = if (mode.isEmpty()) "未设置" else Catalog.opStateText(mode),
+                state = if (mode.isEmpty()) PermActions.T_UNSET else Catalog.opStateText(mode),
                 color = when (mode) {
                     "allow" -> getColor(R.color.warn)
                     "ignore", "deny" -> getColor(R.color.ok)

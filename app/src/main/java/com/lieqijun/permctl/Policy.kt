@@ -68,7 +68,7 @@ object Policy {
                         pkg = pkg,
                         target = "权限·" + r.label,
                         from = Catalog.permStateText(cur),
-                        to = "已拒绝",
+                        to = PermActions.T_DENY,
                         applied = applied
                     )
                 )
