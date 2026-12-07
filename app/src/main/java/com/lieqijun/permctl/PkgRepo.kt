@@ -65,6 +65,9 @@ object PkgRepo {
     /** `Uid mode: READ_CLIPBOARD: ignore` —— uid 层的模式，优先级高于包模式 */
     private val UID_MODE_LINE_RE = Regex("""^Uid\s+mode:\s*(.+)$""", RegexOption.IGNORE_CASE)
 
+    /** 只写了 `Uid mode:` 一行、后面跟一串缩进的 op 行 —— 另一种 ROM 的输出形状 */
+    private val UID_MODE_HEAD_RE = Regex("""^Uid\s+mode:\s*$""", RegexOption.IGNORE_CASE)
+
     /** `pm list permissions -g -d` 里的一行：`permission:android.permission.CAMERA` */
     private val DANGER_RE = Regex("""permission:(android\.permission\.[A-Z0-9_]+)""")
 
@@ -261,7 +264,14 @@ object PkgRepo {
         val out = HashSet<String>()
         val text = RootShell.run("pm list permissions -g -d").text()
         for (m in DANGER_RE.findAll(text)) out.add(m.groupValues[1])
-        if (out.isNotEmpty()) dangerousSet = out
+        if (out.isNotEmpty()) {
+            // 之前没这份清单时，「能不能改」走的是 PackageManager 那条兜底路，
+            // 结果已经按权限名缓存下来了。清单到手后口径变了（以系统自己的危险
+            // 权限表为准），旧答案一律作废 —— 否则没 root 时打开过一次，
+            // 之后就算拿到 root，界面还是按兜底判据给选项。
+            changeCache.clear()
+            dangerousSet = out
+        }
         return out
     }
 
@@ -411,10 +421,26 @@ object PkgRepo {
         if (!ok(pkg)) return out
         val text = RootShell.run("cmd appops get $pkg").text()
         val uidModes = HashMap<String, String>()
+        // 有的 ROM 写成 `Uid mode: OP: ignore` 一行，有的写成 `Uid mode:` 独占一行、
+        // 后面所有缩进更深的 op 行都属于 uid 层。两种都认，否则后者整段被当成
+        // 包模式，uid 层设的值在界面上永远是「未设置」。
+        var inUidSection = false
         for (raw in text.lineSequence()) {
+            if (raw.isBlank()) continue
+            val indent = raw.length - raw.trimStart().length
             var line = raw.trim()
-            if (line.isEmpty()) continue
-            var isUid = false
+
+            if (UID_MODE_HEAD_RE.matches(line)) {
+                inUidSection = true
+                continue
+            }
+            // 顶格的段标题（`com.foo:` / `Uid 10123:`）意味着上一段结束
+            if (indent == 0 && line.endsWith(':')) {
+                inUidSection = false
+                continue
+            }
+
+            var isUid = inUidSection
             val um = UID_MODE_LINE_RE.find(line)
             if (um != null) {
                 isUid = true

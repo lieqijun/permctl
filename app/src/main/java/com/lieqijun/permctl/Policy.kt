@@ -84,16 +84,37 @@ object Policy {
                     opState = os
                 }
                 val cur = os[r.key] ?: ""
-                if (cur == r.action) continue
+                val opSame = cur == r.action
+                // 「忽略 / 拒绝」即使 op 已经是这个值也不能跳过：真正拦住行为靠的是
+                // 权限那道门（下面会一起撤），op 只是附属开关
+                val tighten = r.action == "ignore" || r.action == "deny"
+                if (opSame && !tighten) continue
 
-                val applied = if (dryRun) false else Shell.setOp(pkg, r.key, r.action)
+                var done = false
+                if (!dryRun) {
+                    if (!opSame) done = Shell.setOp(pkg, r.key, r.action)
+                    // 只把 op 拨成忽略，很多 ROM 上拦不住行为：系统权限检查在前、
+                    // op 在后，蓝牙广播 / 附近设备这类甚至根本不看 op。所以这里和
+                    // 界面里手动选「忽略」做的事保持一致 —— 把挂在它上面的运行时
+                    // 权限一起撤掉。不这么做的话，同一条规则手动点生效、新装时不生效。
+                    if (tighten && hint != null && PkgRepo.changeable(ctx, hint)) {
+                        if (permState == null) permState = PkgRepo.permStates(pkg)
+                        val granted = permState?.get(hint)?.granted != false
+                        if (granted && Shell.setPerm(pkg, hint, false)) done = true
+                    }
+                }
                 out.add(
                     Change(
                         pkg = pkg,
                         target = "AppOps·" + r.label,
                         from = Catalog.opStateText(cur),
-                        to = Catalog.opStateText(r.action),
-                        applied = applied
+                        to = if (tighten && hint != null) {
+                            Catalog.opStateText(r.action) +
+                                "（并撤销「" + Catalog.permLabel(hint) + "」）"
+                        } else {
+                            Catalog.opStateText(r.action)
+                        },
+                        applied = done
                     )
                 )
             }

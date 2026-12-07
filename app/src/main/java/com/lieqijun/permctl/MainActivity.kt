@@ -66,6 +66,15 @@ class MainActivity : Activity() {
     /** 上次渲染时 [Dirty.gen] 是多少。回来比一下就知道详情页有没有改过东西 */
     private var seenGen = 0
 
+    /**
+     * 补处理新装应用之后有没有重读过一次。
+     *
+     * 只让它补刷一次：万一某个包因为异常没被写进 known（下次 catchUp 又会被算成
+     * 「新装」），不加这个门就会 refresh → catchUp → refresh 无限套下去，
+     * 每次都是一份几 MB 的 dumpsys。
+     */
+    private var catchRefreshed = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         b = ActivityMainBinding.inflate(layoutInflater)
@@ -298,8 +307,14 @@ class MainActivity : Activity() {
             } catch (_: Throwable) {
                 0
             }
-            if (caught > 0) {
-                ui.post { toast("补处理了 $caught 个新装应用") }
+            // 补处理动过权限，快照已经被作废，上面刚渲染的那批数字是旧的。
+            // 再走一次 refresh 把真相读回来，只补一次（见 catchRefreshed）。
+            if (caught > 0 && !catchRefreshed) {
+                catchRefreshed = true
+                ui.post {
+                    toast("补处理了 $caught 个新装应用")
+                    refresh()
+                }
             }
         }
     }
@@ -307,6 +322,9 @@ class MainActivity : Activity() {
     // ---------------- 渲染 ----------------
 
     private fun renderApps() {
+        // 以视图里的文字为准：屏幕旋转后系统会把输入框内容恢复回来，
+        // 而 query 字段还是空的 —— 否则会出现「框里有搜索词、列表却是全部」
+        query = b.etSearch.text?.toString()?.trim()?.lowercase() ?: ""
         val wl = Store.whitelist(this)
         // 搜索时不套系统应用过滤：搜 "com.android" 就是想找系统包
         val showSys = b.cbSys.isChecked || query.isNotEmpty()
@@ -437,18 +455,26 @@ class MainActivity : Activity() {
     private fun permCounts(): PermCounts {
         val showSys = Store.showSys(this)
         val sys = PkgRepo.systemPackages(this)
+        val declaredAll = PkgRepo.declaredAll(this)
+        val snap = PkgRepo.snap()
         fun visible(pkg: String) = showSys || !sys.contains(pkg)
 
         val declared = HashMap<String, Int>()
-        for ((pkg, list) in PkgRepo.declaredAll(this)) {
+        for ((pkg, list) in declaredAll) {
             if (!visible(pkg)) continue
             for (p in list) declared[p] = (declared[p] ?: 0) + 1
         }
         val granted = HashMap<String, Int>()
-        for ((pkg, m) in PkgRepo.snap()) {
+        for ((pkg, m) in snap) {
             if (!visible(pkg)) continue
             for ((perm, st) in m) {
                 if (st.granted) granted[perm] = (granted[perm] ?: 0) + 1
+                // 快照里有记录、清单里却没报申请的（共享 uid、系统预装、被别处授过）
+                // 也要算进「申请数」。详情页列的是这两边的并集，只按清单数的话
+                // 这里写「3 个申请」、点进去却看到 5 行 —— 又是两边对不上。
+                if (declaredAll[pkg]?.contains(perm) != true) {
+                    declared[perm] = (declared[perm] ?: 0) + 1
+                }
             }
         }
         return PermCounts(granted, declared)
@@ -503,6 +529,7 @@ class MainActivity : Activity() {
         // 但「这个应用申请了没」本身就是信息，点进去会直说能不能改、不能改就
         // 跳系统设置页。过滤掉反而会被当成「系统里没有」。
         val showUngranted = b.cbUngranted.isChecked
+        permQuery = b.etPermSearch.text?.toString()?.trim()?.lowercase() ?: ""
         val q = permQuery
         var shown = 0
         for (opt in options) {
@@ -560,6 +587,9 @@ class MainActivity : Activity() {
             val withSys = Store.showSys(this)
             for (op in opOnly) {
                 val list = opAllow[op]
+                // 按可见应用算数：勾掉「系统应用」时，徽标写着「7 个」、这 7 个
+                // 又全是看不见的系统包，等于给了个查无此人的数字
+                val n = list?.count { withSys || !sys.contains(it) } ?: 0
                 out.add(
                     ListItem(
                         title = Catalog.opLabel(op),
@@ -568,10 +598,10 @@ class MainActivity : Activity() {
                         badge = when {
                             !hasSnap -> "—"
                             list == null -> "…"
-                            else -> "${list.count { withSys || !sys.contains(it) }} 个"
+                            else -> "$n 个"
                         },
                         badgeColor = when {
-                            list != null && list.isNotEmpty() -> getColor(R.color.warn)
+                            n > 0 -> getColor(R.color.warn)
                             else -> getColor(R.color.neutral)
                         },
                         payload = OpTarget(op)
@@ -628,6 +658,7 @@ class MainActivity : Activity() {
         // 顺序、分组完全一致。两页列的东西不一样时，用户会以为漏了。
         val declCount = permCounts().declared
         val groups = LinkedHashMap<String, ArrayList<ListItem>>()
+        ruleQuery = b.etRuleSearch.text?.toString()?.trim()?.lowercase() ?: ""
         val q = ruleQuery
         for (opt in options) {
             if (q.isNotEmpty() &&

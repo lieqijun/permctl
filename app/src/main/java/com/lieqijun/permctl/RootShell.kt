@@ -214,7 +214,12 @@ object RootShell {
     private fun startSession(bin: String): Session? {
         return try {
             val pb = ProcessBuilder(bin, "-c", "/system/bin/sh")
-            pb.redirectErrorStream(false)
+            // stderr 并进 stdout：会话是按「命令 + 哨兵行」切分的，另开一路 stderr
+            // 就没法把它算到哪条命令头上 —— 以前的写法干脆整路丢掉，于是
+            // `appops set` 的 "Unknown operation"、`cp`/`mv` 的失败原因全部消失，
+            // 上层只能看到「退出码 0」，把失败当成成功。合并之后这些字都在
+            // Result.text() 里，判据才立得住。
+            pb.redirectErrorStream(true)
             val s = Session(pb.start())
             s.start()
             s
@@ -325,12 +330,8 @@ object RootShell {
             reader.isDaemon = true
             reader.start()
 
-            // stderr 单独抽干：不抽会把 shell 的 stderr 缓冲写满，进程就卡住了
-            val err = Thread({
-                drain(process.errorStream, ByteArrayOutputStream())
-            }, "permctl-root-err")
-            err.isDaemon = true
-            err.start()
+            // stderr 已经在 startSession 里并进 stdout，这里不再单开一路：
+            // 留着一个「永远读不到东西」的线程只会让人以为错误信息是被丢在这一层
         }
 
         /** 返回 null 表示会话已废，调用方应退回一次性 su */

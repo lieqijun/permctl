@@ -144,6 +144,11 @@ class AppDetailActivity : Activity() {
         perms: Map<String, PermState>,
         ops: Map<String, String>
     ) {
+        // 屏幕旋转后系统会把输入框文字、勾选框状态恢复回来，但这里的字段还是初值。
+        // 不同步的话会出现「框里写着搜索词、列表却是全部」。以视图为准最省事。
+        filter = b.etSearch.text?.toString()?.trim()?.lowercase() ?: ""
+        allOps = b.cbAllOps.isChecked
+
         b.tvName.text = label
         b.tvBarTitle.text = label
 

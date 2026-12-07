@@ -24,25 +24,31 @@ object Shell {
     /**
      * 设一条 AppOp 的模式。
      *
-     * 必须写 **uid 模式**（`--uid`），不能写包模式。每条 op 有两层记录：
-     * 包模式（`appops set <pkg>`）和 uid 模式（`appops set --uid <pkg>`），
-     * **uid 模式的优先级更高，非默认时包模式会被完全忽略**。
-     * 剪贴板、通知这类没有对应运行时权限的 op，很多 ROM 只认 uid 模式 ——
-     * 写包模式会「命令返回 0、状态一点没变」，用户看到的就是「设了没反应」。
+     * **两层都写**，这是「按应用」和「按权限」两个页面对不上的根因：
      *
-     * 极少数 ROM 的 appops 不认 `--uid`，这时退回包模式：能改的那部分总比全都改不了强。
+     *  - 系统判断时生效的是 **uid 模式**（`appops set --uid`）。非 default 时
+     *    包模式会被完全忽略；剪贴板、通知这类没有对应运行时权限的 op，
+     *    很多 ROM 也只认 uid 模式。只写包模式 = 命令返回 0、状态一点没变。
+     *  - 但 `cmd appops query-op` 反查时读的是 **包模式**。「按权限」页靠它
+     *    列出「设过这条 op 的应用」，只写 uid 模式的话那边什么都查不到 ——
+     *    于是同一个改动，按应用里显示「忽略」、按权限里显示「未设置」。
+     *
+     * 两层都写同一个值之后，谁读哪层都得到同一个答案。副作用只有一条：
+     * uid 模式本来就是整个 uid 生效，再补一条同值的包模式不会扩大影响面。
+     *
+     * 极少数 ROM 不认 `--uid`，这时包模式那条照样成功；反过来也一样，
+     * 所以只要有一条命令没报错就算写进去了（真正的判据始终是重读）。
      */
     fun setOp(pkg: String, op: String, mode: String): Boolean {
         if (!ok(pkg) || !ok(op) || mode !in MODES) return false
-        var r = RootShell.run("cmd appops set --uid $pkg $op $mode")
-        val failed = !r.ok || r.err.contains("error", true) || r.text().contains("error", true)
-        if (failed) r = RootShell.run("cmd appops set $pkg $op $mode")
-        if (mode == "default") {
-            // 「恢复默认」两层都要清：以前用包模式写过、或系统自己写过包模式，
-            // 只清 uid 那层的话，旧的包模式会重新浮上来
-            RootShell.run("cmd appops set $pkg $op default")
-        }
-        return r.ok
+        var anyOk = false
+        val uid = RootShell.run("cmd appops set --uid $pkg $op $mode")
+        if (uid.ok && !(uid.err + uid.text()).contains("error", true)) anyOk = true
+        val pkgLevel = RootShell.run("cmd appops set $pkg $op $mode")
+        if (pkgLevel.ok && !(pkgLevel.err + pkgLevel.text()).contains("error", true)) anyOk = true
+        // 「恢复默认」两层都写 default 就已经清干净了；早期版本可能留下过
+        // 只清了 uid 层的残局，这里不再额外补命令 —— 重复写 default 与写一次等价
+        return anyOk
     }
 
     /**
@@ -69,7 +75,10 @@ object Shell {
         val r = RootShell.run("cmd appops query-op $op default")
         val text = (r.text() + " " + r.err).lowercase()
         val missing = text.contains("unknown operation") || text.contains("unknown op")
-        opSupport[op] = !missing
+        // 只有「明确不存在」或命令正常跑完才把结论记下来。命令本身没跑起来
+        // （还没拿到 root、会话刚断）时也返回 true，但不能缓存 —— 一旦缓存，
+        // 之后拿到 root 也永远按「这条 op 存在」给选项，点下去才发现没这回事。
+        if (missing || r.ok) opSupport[op] = !missing
         return !missing
     }
 
