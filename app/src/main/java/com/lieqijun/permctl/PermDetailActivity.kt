@@ -227,7 +227,7 @@ class PermDetailActivity : Activity() {
      *
      * 0 = 允许　1 = 仅前台允许　2 = 每次询问　3 = 忽略 / 拒绝 / 未授予
      */
-    private fun rank(r: Row): Int = PermActions.rank(effOf(r))
+    private fun rank(r: Row): Int = PermActions.rank(effOf(r).lv)
 
     /**
      * 这一行的实际生效状态。opOnly 那一组（剪贴板这类）没有权限这道门，
