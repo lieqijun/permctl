@@ -21,9 +21,28 @@ object Shell {
         return RootShell.run(cmd).ok
     }
 
+    /**
+     * 设一条 AppOp 的模式。
+     *
+     * 必须写 **uid 模式**（`--uid`），不能写包模式。每条 op 有两层记录：
+     * 包模式（`appops set <pkg>`）和 uid 模式（`appops set --uid <pkg>`），
+     * **uid 模式的优先级更高，非默认时包模式会被完全忽略**。
+     * 剪贴板、通知这类没有对应运行时权限的 op，很多 ROM 只认 uid 模式 ——
+     * 写包模式会「命令返回 0、状态一点没变」，用户看到的就是「设了没反应」。
+     *
+     * 极少数 ROM 的 appops 不认 `--uid`，这时退回包模式：能改的那部分总比全都改不了强。
+     */
     fun setOp(pkg: String, op: String, mode: String): Boolean {
         if (!ok(pkg) || !ok(op) || mode !in MODES) return false
-        return RootShell.run("cmd appops set $pkg $op $mode").ok
+        var r = RootShell.run("cmd appops set --uid $pkg $op $mode")
+        val failed = !r.ok || r.err.contains("error", true) || r.text().contains("error", true)
+        if (failed) r = RootShell.run("cmd appops set $pkg $op $mode")
+        if (mode == "default") {
+            // 「恢复默认」两层都要清：以前用包模式写过、或系统自己写过包模式，
+            // 只清 uid 那层的话，旧的包模式会重新浮上来
+            RootShell.run("cmd appops set $pkg $op default")
+        }
+        return r.ok
     }
 
     /**

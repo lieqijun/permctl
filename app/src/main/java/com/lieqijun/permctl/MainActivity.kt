@@ -31,6 +31,18 @@ class MainActivity : Activity() {
     private var query = ""
     private var sort = SORT_NAME
 
+    /**
+     * 「没有对应权限的 AppOp」那组：每条 op 现在被哪些应用「允许」。
+     *
+     * 权限那几行显示「N 个应用」，这组以前只写一个「AppOp」——同样的列表，
+     * 一半有数一半没数，看起来像没读完。数字在后台算（每条 op 一次 query-op），
+     * 算完再刷一次列表，不挡着页面先出来。
+     *
+     * 存包名列表而不是数：勾「系统应用」时得重算一遍过滤，存个数就永远对不上了。
+     */
+    @Volatile
+    private var opAllow: Map<String, List<String>> = emptyMap()
+
     /** 「按权限」「新装应用权限」两页各自的搜索词，互不影响 */
     private var permQuery = ""
     private var ruleQuery = ""
@@ -91,6 +103,8 @@ class MainActivity : Activity() {
         b.cbSys.setOnCheckedChangeListener { _, checked ->
             Store.saveShowSys(this, checked)
             renderApps()
+            // 「按权限」页的「N 个应用」也按这个开关算，不重绘就还是旧数
+            renderPerms()
         }
 
         // 「按权限」页：默认只列有应用被允许的权限。想连「有人申请但没给」的一起看，
@@ -261,6 +275,21 @@ class MainActivity : Activity() {
                 // 「新装应用权限」页正在看的话也跟着刷一遍：读完之后「能不能改」才是系统清单说了算
                 if (b.page2.visibility == View.VISIBLE) renderNewPerms()
                 b.tvStat.text = "${list.size} 个应用"
+            }
+
+            // 「没有对应权限的 AppOp」那组的「N 个应用允许」。
+            // 每条 op 一条 query-op，十来条而已；算完单独刷一次列表，
+            // 不挡着上面那批先渲染 —— 页面先出来，数字后补上。
+            if (Catalog.opOnly.isNotEmpty()) {
+                val lists = HashMap<String, List<String>>()
+                for (op in Catalog.opOnly) {
+                    if (!Shell.opSupported(op)) continue
+                    lists[op] = PkgRepo.opAllowPackages(op)
+                }
+                ui.post {
+                    opAllow = lists
+                    if (b.page1.visibility == View.VISIBLE) renderPerms()
+                }
             }
 
             // 被强停期间漏掉的 PACKAGE_ADDED，靠这里补
@@ -526,13 +555,25 @@ class MainActivity : Activity() {
         }
         if (opOnly.isNotEmpty()) {
             out.add(ListItem(title = "没有对应权限的 AppOp", header = true))
+            // 和上面权限那几行同一套口径：只数当前可见的应用
+            val sys = PkgRepo.systemPackages(this)
+            val withSys = Store.showSys(this)
             for (op in opOnly) {
+                val list = opAllow[op]
                 out.add(
                     ListItem(
                         title = Catalog.opLabel(op),
                         sub = "$op · 这类没有权限可申请，只有 AppOp 开关",
-                        badge = "AppOp",
-                        badgeColor = getColor(R.color.neutral),
+                        // 和权限那几行同一列含义：几个应用现在是「允许」
+                        badge = when {
+                            !hasSnap -> "—"
+                            list == null -> "…"
+                            else -> "${list.count { withSys || !sys.contains(it) }} 个"
+                        },
+                        badgeColor = when {
+                            list != null && list.isNotEmpty() -> getColor(R.color.warn)
+                            else -> getColor(R.color.neutral)
+                        },
                         payload = OpTarget(op)
                     )
                 )

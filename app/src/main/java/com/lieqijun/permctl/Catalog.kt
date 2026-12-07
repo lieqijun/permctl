@@ -874,6 +874,9 @@ WITH 与
      * 定制 ROM 会打中文（「使用时允许」）、数字（0–4），或者带后缀（`allow; time=+1h`）。
      * 以前直接拿原字符串去 `when`,这些全落进 else 被原样显示，
      * 界面上就出现「使用时允许」这种和菜单里的「仅前台允许」对不上的词。
+     *
+     * 中文的判断顺序有讲究：先认「仅前台 / 使用中」，再认「不允许 / 禁止 / 拒绝」，
+     * 最后才认「允许」。否则「使用时允许」会被当成 allow、「不允许」也会被当成 allow。
      */
     fun normalizeOpMode(raw: String): String {
         var t = raw.trim()
@@ -883,14 +886,36 @@ WITH 与
         t = t.lowercase(Locale.ROOT)
         if (t.isEmpty()) return ""
         return when {
-            t == "0" || t.startsWith("allow") || t.contains("已允许") || t == "允许" -> "allow"
-            t == "1" || t.startsWith("ignore") || t.contains("忽略") -> "ignore"
-            t == "2" || t.startsWith("deny") || t.contains("拒绝") -> "deny"
-            t == "4" || t.startsWith("foreground") || t.contains("使用") ||
-                t.contains("仅前台") -> "foreground"
-            t == "3" || t.startsWith("default") || t.contains("默认") -> "default"
+            t == "0" || t.startsWith("allow") -> "allow"
+            t == "1" || t.startsWith("ignore") -> "ignore"
+            t == "2" || t.startsWith("deny") -> "deny"
+            t == "4" || t.startsWith("foreground") -> "foreground"
+            t == "3" || t.startsWith("default") -> "default"
+            t.contains("仅前台") || t.contains("前台") || t.contains("使用") -> "foreground"
+            t.contains("不允许") || t.contains("禁止") || t.contains("拒绝") -> "deny"
+            t.contains("忽略") -> "ignore"
+            t.contains("允许") -> "allow"
+            t.contains("默认") || t.contains("未设置") -> "default"
             else -> ""
         }
+    }
+
+    /**
+     * 归一 op 名字。
+     *
+     * `appops get` 不同版本打的写法不一样：
+     *  - `READ_CLIPBOARD`（内部名，大写）
+     *  - `android:read_clipboard`（公共名，带包前缀 + 小写）
+     *  - `com.example:some_op`
+     * 目录里存的是全大写、不带前缀的那种，所以这里统一成它，否则界面上
+     * 一条 op 会被算成两条（一条有状态、一条「未设置」）。
+     */
+    fun normalizeOpName(raw: String): String {
+        var t = raw.trim()
+        val i = t.lastIndexOf(':')
+        if (i >= 0) t = t.substring(i + 1).trim()
+        t = t.removePrefix("OP_").removePrefix("op_")
+        return t.uppercase(Locale.ROOT)
     }
 
     /** appop 模式 → 中文。文字与 [PermActions.list] 里的选项逐字一致 */

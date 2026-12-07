@@ -54,12 +54,16 @@ object PkgRepo {
     private val PKG_RE = Regex("""^\s*Package \[([^\]]+)\]""")
 
     /**
-     * `appops get` 的值。以前只认纯小写英文（`allow`），定制 ROM 打中文
-     * （「使用时允许」）、数字、带后缀（`allow; time=+1h`）时整条解析不出来，
-     * 界面就显示「未设置」或原样吐英文。现在照单全收，交给
-     * [Catalog.normalizeOpMode] 归一。
+     * `appops get` 的一行 op：`READ_CLIPBOARD: allow`、`android:read_clipboard: ignore`。
+     * 名字允许带包前缀（公共名写法），值随便（含 `; time=…` 后缀）——
+     * 以前这里要求「大写 + 下划线」，带前缀的公共名和小写写法整条都读不出来，
+     * 界面就显示「未设置」。值交给 [Catalog.normalizeOpMode] 归一。
+     * 段标题（`Package com.x:`、`Uid 10123:`）里带空格，这里匹配不上，天然被跳过。
      */
-    private val OP_RE = Regex("""^\s+([A-Z][A-Z0-9_]+):\s*(.+)$""", RegexOption.MULTILINE)
+    private val OP_LINE_RE = Regex("""^([A-Za-z][A-Za-z0-9_.]*(?::[A-Za-z0-9_.]+)?)\s*:\s*(.+)$""")
+
+    /** `Uid mode: READ_CLIPBOARD: ignore` —— uid 层的模式，优先级高于包模式 */
+    private val UID_MODE_LINE_RE = Regex("""^Uid\s+mode:\s*(.+)$""", RegexOption.IGNORE_CASE)
 
     /** `pm list permissions -g -d` 里的一行：`permission:android.permission.CAMERA` */
     private val DANGER_RE = Regex("""permission:(android\.permission\.[A-Z0-9_]+)""")
@@ -100,6 +104,10 @@ object PkgRepo {
     private val opModeCache = ConcurrentHashMap<String, Map<String, String>>()
     private val opModeAt = ConcurrentHashMap<String, Long>()
 
+    /** 每条 op「哪些应用允许」的缓存，按权限页那一列用 */
+    private val opAllowCache = ConcurrentHashMap<String, List<String>>()
+    private val opAllowAt = ConcurrentHashMap<String, Long>()
+
     private val labelCache = ConcurrentHashMap<String, String>()
     private val iconCache = ConcurrentHashMap<String, Drawable>()
     private val changeCache = ConcurrentHashMap<String, Boolean>()
@@ -117,6 +125,8 @@ object PkgRepo {
         sysCache = null
         opModeCache.clear()
         opModeAt.clear()
+        opAllowCache.clear()
+        opAllowAt.clear()
     }
 
     /**
@@ -164,6 +174,8 @@ object PkgRepo {
     fun invalidateOp(op: String) {
         opModeCache.remove(op)
         opModeAt.remove(op)
+        opAllowCache.remove(op)
+        opAllowAt.remove(op)
     }
 
     // ---------------- 应用清单 ----------------
@@ -383,18 +395,72 @@ object PkgRepo {
      *   com.foo:
      *     COARSE_LOCATION: allow
      *     FINE_LOCATION: allow; time=+1h2m3s ago
-     * 首行是包名（顶格，不含空格），所以 `^\s+` 天然把它排除掉。
+     *     Uid mode: READ_CLIPBOARD: ignore
+     *
+     * 最后那种是最容易读错的：同一条 op 有「包模式」和「uid 模式」两层，
+     * **系统判断时 uid 模式完全覆盖包模式**。以前这里只认形状规整的那几行，
+     * `Uid mode:` 这行直接被丢掉 —— 于是在「按权限」里设了忽略，回到应用详情
+     * 只看到包模式（或什么都没有），显示成「未设置」，两个页面对不上。
+     * 现在两层都收，uid 模式覆盖包模式，显示的才是真正生效的那个值。
+     *
+     * 名字也一并归一（`android:read_clipboard` → `READ_CLIPBOARD`），
+     * 否则同一条 op 会因为写法不同被算成两条。
      */
     fun opStates(pkg: String): MutableMap<String, String> {
         val out = LinkedHashMap<String, String>()
         if (!ok(pkg)) return out
         val text = RootShell.run("cmd appops get $pkg").text()
-        for (m in OP_RE.findAll(text)) {
-            val raw = m.groupValues[2].trim()
-            if (raw.isEmpty()) continue
-            // 归一后存：界面、排序、徽标都按规范值比较，不会各写各的
-            out[m.groupValues[1]] = Catalog.normalizeOpMode(raw).ifEmpty { raw }
+        val uidModes = HashMap<String, String>()
+        for (raw in text.lineSequence()) {
+            var line = raw.trim()
+            if (line.isEmpty()) continue
+            var isUid = false
+            val um = UID_MODE_LINE_RE.find(line)
+            if (um != null) {
+                isUid = true
+                line = um.groupValues[1].trim()
+            }
+            val m = OP_LINE_RE.find(line) ?: continue
+            val name = Catalog.normalizeOpName(m.groupValues[1])
+            if (name.isEmpty()) continue
+            val rawVal = m.groupValues[2].trim()
+            // 认不出来的写法保留原值（去掉 `; time=…`）：显示原词也比显示「未设置」诚实
+            val mode = Catalog.normalizeOpMode(rawVal)
+                .ifEmpty { rawVal.substringBefore(';').trim() }
+            if (mode.isEmpty()) continue
+            // default 等于「没设」：两边都当没记录，和按权限页的口径保持一致
+            if (mode == "default") continue
+            if (isUid) uidModes[name] = mode else out[name] = mode
         }
+        out.putAll(uidModes)
+        return out
+    }
+
+    /**
+     * 某条 AppOp 现在被哪些应用「允许」。
+     *
+     * 只跑一条 `query-op <op> allow` —— 这一列只需要个数，把另外几个模式
+     * 也查一遍纯属浪费。返回包名列表而不是数字，是为了让调用方自己按
+     * 「显示系统应用」过滤，和权限那一列用同一套口径。
+     */
+    fun opAllowPackages(op: String, force: Boolean = false): List<String> {
+        if (!ok(op)) return emptyList()
+        val cached = opAllowCache[op]
+        if (!force && cached != null &&
+            System.currentTimeMillis() - (opAllowAt[op] ?: 0L) < TTL
+        ) {
+            return cached
+        }
+        val text = RootShell.run("cmd appops query-op $op allow").text()
+        val out = ArrayList<String>()
+        for (line in text.lineSequence()) {
+            val s = line.trim()
+            // 一行一个包名；表头 / 提示行带空格，跳过
+            if (s.isEmpty() || s.contains(' ') || !s.contains('.')) continue
+            out.add(s)
+        }
+        opAllowCache[op] = out
+        opAllowAt[op] = System.currentTimeMillis()
         return out
     }
 

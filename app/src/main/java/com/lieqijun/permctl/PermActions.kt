@@ -122,7 +122,9 @@ object PermActions {
         return when (ow) {
             "allow" -> Eff(T_ALLOW, Lv.ALLOW)
             "foreground" -> Eff(T_FOREGROUND, Lv.FOREGROUND)
-            else -> Eff(absent, Lv.NONE)
+            // 认不出来的写法（ROM 自造词）就原样显示：写「未设置」等于告诉用户
+            // 这条根本没设过，而它明明有值 —— 那才是最难查的那种「不同步」
+            else -> if (mode.isBlank()) Eff(absent, Lv.NONE) else Eff(mode.trim(), Lv.NONE)
         }
     }
 
