@@ -31,6 +31,21 @@ class MainActivity : Activity() {
     private var query = ""
     private var sort = SORT_NAME
 
+    /**
+     * 「按权限」「新装权限」两页共用的权限清单，在 io 线程算好后给界面线程读。
+     *
+     * 以前 renderPerms() 直接在界面线程调 permOptions() 和 manageable()：前者要问
+     * PackageManager 要「目录没收录的权限」的中文名，后者要问 getPermissionInfo
+     * 判断能不能改 —— 三百来项、每项一次 binder 往返，第一次切到这两页时主线程
+     * 被占住几百毫秒，手感就是「点了没反应」。现在这些全在后台算完，界面只做渲染。
+     */
+    @Volatile
+    private var permOptionsCache: List<PermOption> = emptyList()
+
+    /** 真正能被 `pm` / `cmd appops` 改动的权限，和 [permOptionsCache] 一起算好 */
+    @Volatile
+    private var manageableSet: Set<String> = emptySet()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         b = ActivityMainBinding.inflate(layoutInflater)
@@ -122,6 +137,15 @@ class MainActivity : Activity() {
         io.execute {
             val ok = RootShell.available()
             val mode = if (ok) RootShell.mode() else ""
+            // 有 root 时 refresh() 里会自己算（那里已经先读过系统危险权限清单，
+            // 「能不能改」以清单为准）；没 root 时 refresh() 根本不会跑，
+            // 但两个权限页仍然要有清单可看，所以这条路自己补一份
+            if (!ok) {
+                try {
+                    prepareCatalog()
+                } catch (_: Throwable) {
+                }
+            }
             ui.post {
                 busy = false
                 rootOk = ok
@@ -134,6 +158,9 @@ class MainActivity : Activity() {
                     b.barRoot.visibility = View.VISIBLE
                     b.tvRoot.setTextColor(getColor(R.color.bad))
                     b.tvRoot.text = "root：未授权 —— 点这里重试"
+                    // 没有 root 也别让两个权限页空白，按目录先渲染出来
+                    renderPerms()
+                    renderNewPerms()
                     toast("拿不到 root，什么都改不了")
                 }
             }
@@ -161,6 +188,9 @@ class MainActivity : Activity() {
             PkgRepo.dangerousPerms()
             PkgRepo.declaredAll(this)
             PkgRepo.systemPackages(this)
+
+            // 权限清单 + 「能不能改」也在后台算：界面线程只拿结果
+            prepareCatalog()
 
             val snap = PkgRepo.snapshotAll(force)
             val c = HashMap<String, Int>()
@@ -253,16 +283,27 @@ class MainActivity : Activity() {
     }
 
     /**
-     * 「按权限」列表只留真正管得动的权限。
+     * 在 io 线程把「按权限」两页要用的东西一次算好：清单本身 + 哪些真的改得动。
      *
-     * 判据两条，满足一条就留：
+     * 「改得动」的判据两条，满足一条就算：
      *  - 是 dangerous 运行时权限 —— `pm revoke` 真能撤
      *  - 有对应的 appop —— 能用 `cmd appops set` 设忽略 / 仅前台
      * 剩下的（INTERNET、无障碍、读取日志 这些普通/签名权限）`pm` 会直接拒绝，
      * 系统设置里也不会跟着变，列出来只会点了个寂寞。
+     *
+     * 只在这个单线程 executor 里调用，所以两个字段的写入不会互相打架。
      */
-    private fun manageable(perm: String): Boolean =
-        PkgRepo.changeable(this, perm) || Catalog.permToOp.containsKey(perm)
+    private fun prepareCatalog() {
+        val opts = permOptions()
+        val man = HashSet<String>(opts.size)
+        for (o in opts) {
+            if (PkgRepo.changeable(this, o.name) || Catalog.permToOp.containsKey(o.name)) {
+                man.add(o.name)
+            }
+        }
+        permOptionsCache = opts
+        manageableSet = man
+    }
 
     private class PermOption(val name: String, val label: String, val group: String)
 
@@ -358,9 +399,23 @@ class MainActivity : Activity() {
         //   2. 同一档里按中文名拼音排 —— 以前这里靠「目录原顺序」兜着，
         //      目录是手写的、顺序没什么道理，条目一多（比如「系统与特殊」）
         //      看起来就是没排序。
+        val options = permOptionsCache
+        if (options.isEmpty()) {
+            // 清单还在后台算（或算失败了）：给一句话，别留一个白板页面
+            permAdapter.submit(
+                listOf(
+                    ListItem(
+                        title = "权限清单还没读出来",
+                        sub = "稍等片刻自动刷新；没有 root 也能看清单，只是改不动状态"
+                    )
+                )
+            )
+            return
+        }
+
         val groups = LinkedHashMap<String, ArrayList<Pair<Int, ListItem>>>()
-        for (opt in permOptions()) {
-            if (!manageable(opt.name)) continue
+        for (opt in options) {
+            if (!manageableSet.contains(opt.name)) continue
             val n = grantedCount[opt.name] ?: 0
             val decl = declCount[opt.name] ?: 0
             groups.getOrPut(opt.group) { ArrayList() }.add(
@@ -401,10 +456,22 @@ class MainActivity : Activity() {
     private fun renderNewPerms() {
         val rules = Store.rules(this)
         val out = ArrayList<ListItem>()
+        val options = permOptionsCache
+        if (options.isEmpty()) {
+            ruleAdapter.submit(
+                listOf(
+                    ListItem(
+                        title = "权限清单还没读出来",
+                        sub = "稍等片刻自动刷新；没有 root 也能看清单，只是改不动状态"
+                    )
+                )
+            )
+            return
+        }
 
         val groups = LinkedHashMap<String, ArrayList<ListItem>>()
-        for (opt in permOptions()) {
-            if (!manageable(opt.name)) continue
+        for (opt in options) {
+            if (!manageableSet.contains(opt.name)) continue
             val op = Catalog.permToOp[opt.name] ?: ""
             val (badge, color) = newPermBadge(rules, opt.name, op)
             groups.getOrPut(opt.group) { ArrayList() }.add(

@@ -41,6 +41,11 @@ class PermDetailActivity : Activity() {
     /** 在 io 线程按系统权限清单重算，界面线程读 */
     @Volatile
     private var canPerm = false
+
+    /** 权限中文名。目录里有的直接查表，没有的要问系统翻译（binder），所以也在 io 线程取 */
+    @Volatile
+    private var permLabelText = ""
+
     private var rows: List<Row> = emptyList()
 
     /** 多选集合。为空且 selectMode 为 false 时就是普通列表 */
@@ -68,8 +73,10 @@ class PermDetailActivity : Activity() {
             return
         }
         op = Catalog.permToOp[perm] ?: ""
-        canPerm = PkgRepo.changeable(this, perm)
-        actionBar?.title = PkgRepo.permLabel(this, perm)
+        // 目录里的名字是纯查表；目录没收录的要问 PackageManager 要系统翻译，
+        // 那种调用留到 io 线程（load 里）再补上，别在主线程卡一帧
+        permLabelText = Catalog.permLabel(perm)
+        actionBar?.title = permLabelText
 
         adapter = RowAdapter(this)
         b.lvApps.adapter = adapter
@@ -133,6 +140,7 @@ class PermDetailActivity : Activity() {
             // 先拿到系统认定的危险权限清单，「能不能改」以它为准
             PkgRepo.dangerousPerms()
             canPerm = PkgRepo.changeable(this, perm)
+            permLabelText = PkgRepo.permLabel(this, perm)
 
             val snap = PkgRepo.snapshotAll()
             val declared = PkgRepo.declaredAll(this)
@@ -160,7 +168,10 @@ class PermDetailActivity : Activity() {
                 compareBy<Row> { rank(it) }
                     .thenComparator { a, b -> Catalog.zhCompare(a.label, b.label) }
             )
-            ui.post { render(out) }
+            ui.post {
+                actionBar?.title = permLabelText
+                render(out)
+            }
         }
     }
 
@@ -193,7 +204,7 @@ class PermDetailActivity : Activity() {
         val midN = list.count { rank(it) == 1 }
         val badN = list.count { rank(it) == 2 }
         val sb = StringBuilder()
-        sb.append(PkgRepo.permLabel(this, perm)).append('\n')
+        sb.append(permLabelText).append('\n')
         sb.append(perm.removePrefix("android.permission."))
         sb.append(" · ").append(list.size).append(" 个应用申请")
         if (okN > 0) sb.append("，").append(okN).append(" 个已允许")
@@ -353,7 +364,7 @@ class PermDetailActivity : Activity() {
             return
         }
         AlertDialog.Builder(this)
-            .setTitle("${PkgRepo.permLabel(this, perm)} · $who")
+            .setTitle("$permLabelText · $who")
             .setItems(labels.toTypedArray()) { _, which ->
                 val key = actionKeys()[which]
                 if (key == "revoke") {

@@ -173,19 +173,39 @@ object PkgRepo {
         val out = ArrayList<AppEntry>(list.size)
         for (pi in list) {
             val ai = pi.applicationInfo ?: continue
-            val label = try {
-                ai.loadLabel(pm).toString()
-            } catch (_: Throwable) {
-                pi.packageName
+            val pkg = pi.packageName
+            // 名字和图标走的是同一份缓存（详情页、按权限页也在用）：
+            // 以前这里每次刷新都重新 loadLabel / loadIcon 一遍三百个应用，
+            // 从详情页返回主界面就要多等一两百毫秒，还顺带重新分配三百个 Drawable。
+            val cachedLabel = labelCache[pkg]
+            val label: String = if (cachedLabel != null) {
+                cachedLabel
+            } else {
+                val v = try {
+                    ai.loadLabel(pm).toString()
+                } catch (_: Throwable) {
+                    pkg
+                }
+                labelCache[pkg] = v
+                v
             }
-            val icon = try {
-                ai.loadIcon(pm)
-            } catch (_: Throwable) {
-                null
+
+            val cachedIcon = iconCache[pkg]
+            val icon: Drawable? = if (cachedIcon != null) {
+                cachedIcon
+            } else {
+                val d = try {
+                    ai.loadIcon(pm)
+                } catch (_: Throwable) {
+                    null
+                }
+                if (d != null) iconCache[pkg] = d
+                d
             }
+
             out.add(
                 AppEntry(
-                    pkg = pi.packageName,
+                    pkg = pkg,
                     label = label,
                     uid = ai.uid,
                     system = (ai.flags and ApplicationInfo.FLAG_SYSTEM) != 0,
@@ -414,17 +434,20 @@ object PkgRepo {
 
         var cur: String? = null
         for (line in text.lineSequence()) {
-            val pm = PKG_RE.find(line)
-            if (pm != null) {
+            // 先做一次廉价的子串判断再上正则：几 MB 输出十几万行，绝大多数既不是
+            // 包名行也不是权限行。每行都跑两遍正则的话，光匹配就要几百毫秒 ——
+            // 这才是「读取中…」里那一段纯 CPU 的开销。
+            if (line.indexOf("Package [") >= 0) {
+                val pm = PKG_RE.find(line) ?: continue
                 cur = pm.groupValues[1]
                 // 内层用并发容器：改一项权限时是就地 patch，而另一个线程可能正在遍历
                 out[cur] = ConcurrentHashMap<String, PermState>()
                 continue
             }
-            val m = PERM_RE.find(line)
-            if (m != null && cur != null) {
-                out[cur]?.put(m.groupValues[1], toState(m.groupValues[2], m.groupValues[3]))
-            }
+            val pkg = cur ?: continue
+            if (line.indexOf(": granted=") < 0) continue
+            val m = PERM_RE.find(line) ?: continue
+            out[pkg]?.put(m.groupValues[1], toState(m.groupValues[2], m.groupValues[3]))
         }
         if (out.isEmpty()) return cached ?: out
 
