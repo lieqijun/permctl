@@ -123,17 +123,18 @@ jobs:
         id: ver
         run: |
           set -euo pipefail
+          # versionCode 分两段：
+          #   1000000 + 运行序号  → 测试包（1.0.N-dev），每构建一次 +1，能覆盖上一版
+          #   2000000 + 语义版本  → 正式版（tag），永远高于任何测试包
+          # 之前的测试包是固定的 1000000，所以这里从 1000001 起，装过老包的可以直接覆盖。
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             NAME="${GITHUB_REF_NAME#v}"
             IFS='.' read -r MAJ MIN PAT <<< "$NAME"
             MAJ=${MAJ:-0}; MIN=${MIN:-0}; PAT=${PAT:-0}
-            CODE=$(( MAJ * 1000000 + MIN * 1000 + PAT ))
+            CODE=$(( 2000000 + MAJ * 1000000 + MIN * 1000 + PAT ))
           else
-            # 测试包：versionCode 直接取本次运行的序号，每构建一次 +1，
-            # 装机时可以覆盖上一版（固定值的话系统会当成同一个版本）。
-            # 同一个 workflow 里 run number 只增不减，不会回退。
             NAME="1.0.${GITHUB_RUN_NUMBER}-dev"
-            CODE=$(( GITHUB_RUN_NUMBER ))
+            CODE=$(( 1000000 + GITHUB_RUN_NUMBER ))
           fi
           echo "name=$NAME" >> "$GITHUB_OUTPUT"
           echo "code=$CODE" >> "$GITHUB_OUTPUT"
