@@ -225,12 +225,75 @@ object RootShell {
         }
     }
 
+    /**
+     * 会话输出缓冲。
+     *
+     * 以前这里是 ByteArrayOutputStream + 每轮 `toByteArray()` 全量复制：
+     * 读线程每凑够 8KB 就唤醒一次等待方，等待方每次把已有内容整份复制一遍、
+     * 再从第 0 字节开始找哨兵 —— 一次 `dumpsys package` 有四五 MB，
+     * 光拷贝量就是 GB 级（640 轮 × 平均 2.5MB），查找又是 O(n²)。
+     * 现在改成原地查找 + 只切出命令输出那一段，复制量降到 O(输出长度)。
+     */
+    private class Buf {
+
+        var data = ByteArray(16 * 1024)
+            private set
+        var size = 0
+            private set
+
+        fun append(src: ByteArray, off: Int, len: Int) {
+            ensure(size + len)
+            System.arraycopy(src, off, data, size, len)
+            size += len
+        }
+
+        private fun ensure(cap: Int) {
+            if (cap <= data.size) return
+            // 翻倍扩容：一次全量 dumpsys 只会扩容十来次，总拷贝量是 2n 量级
+            var n = data.size
+            while (n < cap) n = n shl 1
+            data = data.copyOf(n)
+        }
+
+        fun indexOf(needle: ByteArray, from: Int): Int {
+            if (needle.isEmpty()) return -1
+            val last = size - needle.size
+            var i = if (from < 0) 0 else from
+            while (i <= last) {
+                if (data[i] == needle[0]) {
+                    var j = 1
+                    while (j < needle.size && data[i + j] == needle[j]) j++
+                    if (j == needle.size) return i
+                }
+                i++
+            }
+            return -1
+        }
+
+        /** 切出 [from, to) 的副本 */
+        fun slice(from: Int, to: Int): ByteArray {
+            if (to <= from || from < 0) return ByteArray(0)
+            return data.copyOfRange(from, minOf(to, size))
+        }
+
+        /** 丢掉前 n 字节（原地左移，不重新分配） */
+        fun drop(n: Int) {
+            if (n <= 0) return
+            if (n >= size) {
+                size = 0
+                return
+            }
+            System.arraycopy(data, n, data, 0, size - n)
+            size -= n
+        }
+    }
+
     /** 常驻 root shell：一条命令 = 往 stdin 写一行 + 等哨兵行 */
     private class Session(private val process: Process) {
 
         private val lock = ReentrantLock()
         private val cond = lock.newCondition()
-        private val out = ByteArrayOutputStream()
+        private val out = Buf()
 
         @Volatile
         var dead = false
@@ -247,7 +310,7 @@ object RootShell {
                         val n = input.read(buf)
                         if (n <= 0) break
                         lock.withLock {
-                            out.write(buf, 0, n)
+                            out.append(buf, 0, n)
                             cond.signalAll()
                         }
                     }
@@ -291,23 +354,26 @@ object RootShell {
 
             val head = ("\n" + mark).toByteArray(StandardCharsets.UTF_8)
             val deadline = System.currentTimeMillis() + SESSION_TIMEOUT_SEC * 1000L
+            // 已经确认过没有完整匹配的位置不用重扫。几 MB 输出时，「每轮都从 0 开始」
+            // 是平方级的浪费，而缓冲区每次只长 8KB，绝大多数轮次其实一秒都不用重看。
+            var scanFrom = 0
             while (true) {
                 if (dead) return null
-                val buf = out.toByteArray()
-                val at = indexOf(buf, head, 0)
+                val at = out.indexOf(head, scanFrom)
                 if (at >= 0) {
-                    val tail = indexOf(buf, LF, at + head.size)
+                    val tail = out.indexOf(LF, at + head.size)
                     if (tail >= 0) {
                         val code = parseInt(
-                            String(buf, at + head.size, tail - at - head.size, StandardCharsets.UTF_8)
+                            String(out.slice(at + head.size, tail), StandardCharsets.UTF_8)
                         )
-                        val data = ByteArray(at)
-                        System.arraycopy(buf, 0, data, 0, at)
-                        out.reset()
-                        out.write(buf, tail + 1, buf.size - tail - 1)
+                        val data = out.slice(0, at)
+                        out.drop(tail + 1)
                         return Result(code, data, "")
                     }
                 }
+                // 一个完整匹配至少还要 head.size 字节，从这之后开始才有意义
+                val resume = out.size - head.size + 1
+                if (resume > scanFrom) scanFrom = resume
                 val left = deadline - System.currentTimeMillis()
                 if (left <= 0) {
                     // 命令卡住了：会话已经被污染，直接作废
@@ -338,27 +404,5 @@ object RootShell {
         val t = s?.trim() ?: return 0
         if (t.isEmpty()) return 0
         return try { t.toInt() } catch (_: NumberFormatException) { -1 }
-    }
-
-    private fun indexOf(hay: ByteArray, needle: ByteArray, from: Int): Int {
-        if (needle.isEmpty() || hay.size < needle.size) return -1
-        val last = hay.size - needle.size
-        var i = if (from < 0) 0 else from
-        while (i <= last) {
-            if (hay[i] == needle[0]) {
-                var hit = true
-                var j = 1
-                while (j < needle.size) {
-                    if (hay[i + j] != needle[j]) {
-                        hit = false
-                        break
-                    }
-                    j++
-                }
-                if (hit) return i
-            }
-            i++
-        }
-        return -1
     }
 }
