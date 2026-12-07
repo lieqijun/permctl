@@ -4,7 +4,21 @@
 只走 root，不需要 Shizuku / ADB，纯 framework，APK 约 200 KB，零常驻、零通知。
 
 > 1.0.0 那次发布已撤回（tag 与 Release 都删掉了），现在回到测试版：`0.0.<n>-dev`。
-> 这一版仍在静态审查 + 云编译阶段，没有真机回归。
+> 0.0.18-dev 已在真机（HyperOS 4 / Android 17 / Redmi 23013RK75C）上用无线 adb 装过一轮，
+> 主界面、按权限、按应用详情、厂商段、新装规则页都走了一遍，见文末「真机实测」。
+
+## 真机实测发现并修掉的（0.0.17 / 0.0.18）
+
+- **汉化还缺词**：`READ_BLOOD_PRESSURE` 显示成「读取BLOOD PRESSURE」、
+  `READ_RESPIRATORY_RATE` 成「读取RESPIRATORY 速率」、`READ_PACKAGE_BADGE` 成「读取应用包BADGE」、
+  `LOCAL_MAC_ADDRESS` 成「本地MAC ADDRESS」、`QUERY_ADVANCED_PROTECTION_MODE` 成「查询ADVANCED PROTECTION 模式」。
+  补了 79 个词（血/压/呼吸/变异性/角标/MAC/地址/高级/保护/上下文/信任/虚拟…），
+  另给 4 条健康类 op 手写中文名（心率变异性、血压、呼吸速率、最大摄氧量）。
+  同一批设备样本里「仍带英文的名字」从 586 降到 424。
+- **切页后标题残留**：在「按应用」搜过应用后切到「按权限」，标题还写着「权限台 · 1 个应用」。
+  现在非应用页统一显示「权限台」。
+- **切页后键盘不走**：三个页签是三个并存的 View，上一页搜索框留着焦点，输入法就赖着，
+  切到「按权限」半屏被键盘盖住。现在切页时清焦点 + 收输入法。
 
 ## 功能
 
