@@ -152,14 +152,23 @@ object ConfigIO {
                 skipped++
                 continue
             }
-            // 名字以当前目录为准：导出的文件可能是旧版本写的，
-            // 目录后来补过中文词（比如「血氧饱和度」），照搬文件里的旧名就白补了
-            val label = if (kind == KIND_PERM) Catalog.permLabel(key) else Catalog.opLabel(key)
+            // 名字的处理分两种：
+            //  - 目录里有的（常见权限 / op）：以当前目录为准。导出的文件可能是旧版本写的，
+            //    目录后来补过中文词（比如「血氧饱和度」），照搬文件里的旧名就白补了。
+            //  - 目录里没有的（厂商自定义的 com.xxx.permission.YYY）：保留文件里的名字。
+            //    那种名字当初是问系统要的中文翻译，目录里的直译只会更差（甚至退回英文常量名）。
+            val inTable = if (kind == KIND_PERM) {
+                Catalog.permOrder.containsKey(key)
+            } else {
+                Catalog.opOrder.containsKey(key)
+            }
+            val fallback = if (kind == KIND_PERM) Catalog.permLabel(key) else Catalog.opLabel(key)
+            val label = if (inTable) fallback else o.optString("label", "").trim().ifEmpty { fallback }
             rules.add(
                 Rule(
                     kind = kind,
                     key = key,
-                    label = label.ifEmpty { o.optString("label", key) },
+                    label = label,
                     action = action,
                     enabled = o.optBoolean("enabled", true)
                 )
