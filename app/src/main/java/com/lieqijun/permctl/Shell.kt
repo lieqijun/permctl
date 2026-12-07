@@ -27,6 +27,31 @@ object Shell {
     }
 
     /**
+     * 这条 AppOp 在**这台机器上**到底存不存在。
+     *
+     * 为什么要问：op 的名字是跟着系统版本增删的。目录里写着一个名字，
+     * 到了新系统上可能根本不存在 —— 这时 `cmd appops set` 只会回一句
+     * "Error: Unknown operation string"，改动一点效果都没有。
+     * Android 17 的 ACCESS_LOCAL_NETWORK 就是这种情况：它是个纯运行时权限，
+     * 系统里没有同名 appop。以前把它映射成同名 op，用户点了「忽略」什么都不会发生。
+     *
+     * 探法用 `query-op ... default`：存在的 op 返回 0，
+     * 不存在的会带 "Unknown operation string" 并且退出码非 0。
+     * 结果按 op 缓存 —— 同一台机器上不会变。
+     */
+    private val opSupport = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+
+    fun opSupported(op: String): Boolean {
+        if (!ok(op)) return false
+        opSupport[op]?.let { return it }
+        val r = RootShell.run("cmd appops query-op $op default")
+        val text = (r.text() + " " + r.err).lowercase()
+        val yes = r.ok && !text.contains("unknown") && !text.contains("error")
+        opSupport[op] = yes
+        return yes
+    }
+
+    /**
      * 把权限重置回「每次询问」。
      *
      * 只 `pm revoke` 是不够的：系统会给它打上 USER_SET（用户已表态），

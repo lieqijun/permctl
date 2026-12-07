@@ -8,12 +8,18 @@ import android.os.Handler
 import android.os.Looper
 import android.text.Editable
 import android.text.TextWatcher
+import android.view.Menu
+import android.view.MenuItem
 import android.view.View
 import android.widget.Toast
 import com.lieqijun.permctl.databinding.ActivityMainBinding
 import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
+
+    private companion object {
+        const val MENU_RELOAD = 1
+    }
 
     private lateinit var b: ActivityMainBinding
     private lateinit var appAdapter: RowAdapter
@@ -34,10 +40,11 @@ class MainActivity : Activity() {
     /**
      * 「按权限」「新装权限」两页共用的权限清单，在 io 线程算好后给界面线程读。
      *
-     * 以前 renderPerms() 直接在界面线程调 permOptions() 和 manageable()：前者要问
-     * PackageManager 要「目录没收录的权限」的中文名，后者要问 getPermissionInfo
-     * 判断能不能改 —— 三百来项、每项一次 binder 往返，第一次切到这两页时主线程
-     * 被占住几百毫秒，手感就是「点了没反应」。现在这些全在后台算完，界面只做渲染。
+     * 以前 renderPerms() 直接在界面线程调 permOptions() 和「这个权限改不改得动」：
+     * 前者要问 PackageManager 要「目录没收录的权限」的中文名，后者要问
+     * getPermissionInfo 判断能不能改 —— 三百来项、每项一次 binder 往返，
+     * 第一次切到这两页时主线程被占住几百毫秒，手感就是「点了没反应」。
+     * 现在这些全在后台算完，界面只做渲染。
      */
     @Volatile
     private var permOptionsCache: List<PermOption> = emptyList()
@@ -124,6 +131,25 @@ class MainActivity : Activity() {
             // 详情页改完已经回读过那几个包，缓存是准的，这里命中缓存就能秒回
             if (rootOk) refresh()
         }
+    }
+
+    /**
+     * 右上角一个「重新读取」。
+     *
+     * 快照有 5 分钟 TTL，别的地方（系统设置、别的工具、应用自己申请）改过权限，
+     * 主界面不会立刻跟着变。想马上看真相就点这里，别等 TTL。
+     */
+    override fun onCreateOptionsMenu(menu: Menu): Boolean {
+        menu.add(0, MENU_RELOAD, 0, "重新读取")
+        return true
+    }
+
+    override fun onOptionsItemSelected(item: MenuItem): Boolean {
+        if (item.itemId == MENU_RELOAD) {
+            if (rootOk) refresh(force = true) else boot()
+            return true
+        }
+        return super.onOptionsItemSelected(item)
     }
 
     // ---------------- 启动与刷新 ----------------
@@ -414,8 +440,11 @@ class MainActivity : Activity() {
         }
 
         val groups = LinkedHashMap<String, ArrayList<Pair<Int, ListItem>>>()
+        // 这里**不**再按「改得动」过滤：过滤掉的那些（INTERNET、无障碍、签名权限…）
+        // 恰恰是用户想确认「这个应用申请了没」的部分。全都列出来，改不动的
+        // 点进去会直说原因，比整个不显示要诚实 —— 反过来说，「界面上没有」
+        // 很容易被当成「系统里没有」。
         for (opt in options) {
-            if (!manageableSet.contains(opt.name)) continue
             val n = grantedCount[opt.name] ?: 0
             val decl = declCount[opt.name] ?: 0
             groups.getOrPut(opt.group) { ArrayList() }.add(

@@ -46,6 +46,10 @@ class PermDetailActivity : Activity() {
     @Volatile
     private var permLabelText = ""
 
+    /** 对应的 AppOp 在这台机器上是否存在。不存在就别给「忽略 / 仅前台」这些选项 */
+    @Volatile
+    private var opOk = false
+
     private var rows: List<Row> = emptyList()
 
     /** 多选集合。为空且 selectMode 为 false 时就是普通列表 */
@@ -141,6 +145,8 @@ class PermDetailActivity : Activity() {
             PkgRepo.dangerousPerms()
             canPerm = PkgRepo.changeable(this, perm)
             permLabelText = PkgRepo.permLabel(this, perm)
+            // 目录里写着的不一定在每台机器上都有（op 会随系统版本增删），探一次
+            opOk = op.isEmpty() || Shell.opSupported(op)
 
             val snap = PkgRepo.snapshotAll()
             val declared = PkgRepo.declaredAll(this)
@@ -214,7 +220,10 @@ class PermDetailActivity : Activity() {
         val hints = ArrayList<String>()
         hints.add("已允许排最上面")
         if (canPerm) hints.add("点一行可设允许 / 撤销 / 每次询问")
-        if (op.isNotEmpty()) hints.add("也能设忽略 / 仅前台")
+        if (op.isNotEmpty() && opOk) {
+            hints.add(if (canPerm) "也能设忽略 / 仅前台" else "这个权限靠 AppOp 控制：可设允许 / 忽略 / 仅前台")
+        }
+        if (!canPerm && op.isEmpty()) hints.add("系统不给它 AppOp，root 也改不动")
         if (list.isNotEmpty()) hints.add("长按可多选")
         sb.append('\n').append(hints.joinToString(" · "))
 
@@ -326,8 +335,12 @@ class PermDetailActivity : Activity() {
             list.add("允许")
             list.add("拒绝（撤销权限）")
             list.add("每次询问（下次使用时重新弹窗）")
+        } else if (op.isNotEmpty() && opOk) {
+            // 悬浮窗、使用情况、修改系统设置这类「普通权限 + appop」的，
+            // pm 改不动，但 appops allow 就是开闸 —— 以前这里根本给不出「允许」
+            list.add("允许（放开 AppOp）")
         }
-        if (op.isNotEmpty()) {
+        if (op.isNotEmpty() && opOk) {
             list.add("忽略（拒绝但不报错）")
             list.add("仅前台允许")
             list.add("拒绝（报错给应用）")
@@ -343,8 +356,10 @@ class PermDetailActivity : Activity() {
             list.add("allow")
             list.add("revoke")
             list.add("ask")
+        } else if (op.isNotEmpty() && opOk) {
+            list.add("op_allow")
         }
-        if (op.isNotEmpty()) {
+        if (op.isNotEmpty() && opOk) {
             list.add("ignore")
             list.add("foreground")
             list.add("deny")
@@ -385,6 +400,7 @@ class PermDetailActivity : Activity() {
     /** 与 [actionKeys] 对应的中文，写提示用 */
     private fun actionText(key: String): String = when (key) {
         "allow" -> "允许"
+        "op_allow" -> "允许"
         "revoke" -> "撤销"
         "ask" -> "设为每次询问"
         "ignore" -> "忽略"
@@ -409,6 +425,7 @@ class PermDetailActivity : Activity() {
                     }
                     "revoke" -> Shell.setPerm(pkg, p, false)
                     "ask" -> Shell.resetToAsk(pkg, p)
+                    "op_allow" -> Shell.setOp(pkg, o, "allow")
                     else -> Shell.setOp(pkg, o, key)
                 }
                 if (ok) n++

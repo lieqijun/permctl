@@ -104,10 +104,11 @@ class AppDetailActivity : Activity() {
 
         // ---- 运行时权限 ----
         b.llPerms.removeAllViews()
-        // 目录收录的按目录顺序在前，没收录的（系统新增的运行时权限）按拼音排后面。
-        // 以前这里只留目录收录的，结果新系统的权限在应用详情里根本不出现。
+        // 声明过的权限**全部**列出，不再按「目录收录 / 改得动」过滤。
+        // 过滤掉的那些（INTERNET、WAKE_LOCK、签名权限…）正是用户想核对的部分，
+        // 「界面上没有」很容易被当成「系统里没申请」。改不动的点进去会直说原因。
+        // 排序：目录顺序在前、未收录的按拼音排后面。
         val permList = declared
-            .filter { Catalog.isKnownPerm(it) || PkgRepo.changeable(this, it) }
             .sortedWith(Comparator<String> { x, y ->
                 val ox = Catalog.permOrder[x] ?: 9999
                 val oy = Catalog.permOrder[y] ?: 9999
@@ -115,16 +116,22 @@ class AppDetailActivity : Activity() {
                 else Catalog.zhCompare(PkgRepo.permLabel(this, x), PkgRepo.permLabel(this, y))
             })
         if (permList.isEmpty()) {
-            note(b.llPerms, "这个应用没有申请可管理的权限")
+            note(b.llPerms, "这个应用没有申请任何权限")
         }
         for (name in permList) {
             val st = perms[name]
             val can = PkgRepo.changeable(this, name)
+            // 普通权限 / 签名权限 `pm` 改不动，但很多是「权限 + AppOp 双闸门」，
+            // 真正的开关是 appop（悬浮窗、使用情况、修改系统设置、管理全部文件…）
+            val op = Catalog.permToOp[name]
             addRow(
                 container = b.llPerms,
                 title = PkgRepo.permLabel(this, name),
-                sub = name.removePrefix("android.permission.") +
-                    if (can) "" else " · 只能去系统设置里改",
+                sub = name.removePrefix("android.permission.") + when {
+                    can -> ""
+                    op != null -> " · 用 AppOp 控制"
+                    else -> " · 只能去系统设置里改"
+                },
                 state = Catalog.permStateText(st),
                 color = when {
                     st?.granted == true -> getColor(R.color.warn)
@@ -132,20 +139,27 @@ class AppDetailActivity : Activity() {
                     else -> getColor(R.color.neutral)
                 }
             ) {
-                if (can) askPerm(name) else toast(
-                    "「${PkgRepo.permLabel(this, name)}」不是运行时权限，pm 改不动，请到系统设置里改"
-                )
+                when {
+                    can -> askPerm(name)
+                    op != null -> askOpForPerm(name, op)
+                    else -> toast(
+                        "「${PkgRepo.permLabel(this, name)}」不是运行时权限，系统也没给它对应的 AppOp，" +
+                            "root 也改不动 —— 只能去系统设置里改"
+                    )
+                }
             }
         }
 
         // ---- AppOps ----
         b.llOps.removeAllViews()
-        val known = ops.keys
-            .filter { Catalog.isKnownOp(it) }
-            .sortedBy { Catalog.opOrder[it] ?: 9999 }
+        // 有记录的 op 全部列出（以前只列目录里认识的那些，用别的工具设过的 op
+        // 就成了「改过但看不见」）。目录认识的在前面按目录顺序，其余按名字排。
+        val recorded = ops.keys.sortedWith(
+            compareBy<String> { Catalog.opOrder[it] ?: 9999 }.thenBy { it }
+        )
         // `appops get` 只列有记录的 op，常用项靠目录补齐，否则界面上一片空
         val extra = Catalog.commonOps.filter { !ops.containsKey(it) }
-        val all = known + extra
+        val all = recorded + extra
         if (all.isEmpty()) {
             note(b.llOps, "没有可显示的 AppOps")
         }
@@ -153,7 +167,7 @@ class AppDetailActivity : Activity() {
             val mode = ops[op] ?: ""
             addRow(
                 container = b.llOps,
-                title = Catalog.opLabel(op),
+                title = opTitle(op),
                 sub = op,
                 state = if (mode.isEmpty()) "未设置" else Catalog.opStateText(mode),
                 color = when (mode) {
@@ -164,6 +178,18 @@ class AppDetailActivity : Activity() {
                 }
             ) { askOp(op) }
         }
+    }
+
+    /**
+     * AppOp 的中文名。
+     *
+     * 目录里手写的那些直接用；目录没收录的（系统新增、厂商定制）回落到
+     * 同名权限的系统翻译 —— `READ_LOGS` 这类 op 名和权限短名刚好一致，
+     * 所以多数未收录的 op 也能显示成中文，而不是一串大写英文。
+     */
+    private fun opTitle(op: String): String = when {
+        Catalog.isKnownOp(op) -> Catalog.opLabel(op)
+        else -> PkgRepo.permLabel(this, "android.permission.$op")
     }
 
     private fun addRow(
@@ -222,9 +248,32 @@ class AppDetailActivity : Activity() {
             .show()
     }
 
+    /**
+     * 点一个「用 AppOp 控制」的权限时走这里。
+     *
+     * 先探一次这条 op 在这台机器上到底存不存在（系统版本不同，op 会增删），
+     * 不存在就给一句明确的话，而不是弹出一堆点了没反应的选项。
+     * 探测要跑 root 命令，所以放 io 线程。
+     */
+    private fun askOpForPerm(perm: String, op: String) {
+        io.execute {
+            val supported = Shell.opSupported(op)
+            ui.post {
+                if (supported) {
+                    askOp(op)
+                } else {
+                    toast(
+                        "「${Catalog.permLabel(perm)}」在你这台机器上没有对应的 AppOp：" +
+                            "它不是运行时权限，也没有 appop 可设，root 也改不动"
+                    )
+                }
+            }
+        }
+    }
+
     private fun askOp(op: String) {
         AlertDialog.Builder(this)
-            .setTitle(Catalog.opLabel(op))
+            .setTitle(opTitle(op))
             .setItems(Catalog.OP_MODE_LABELS.toTypedArray()) { _, which ->
                 val mode = Catalog.OP_MODES[which]
                 val target = pkg
