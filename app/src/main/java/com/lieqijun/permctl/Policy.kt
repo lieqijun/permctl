@@ -137,42 +137,60 @@ object Policy {
     /**
      * 新装应用的入口。广播收到 / 启动回补都走这里。
      * 同一个包只会真正执行一次。
+     *
+     * 加锁的原因：连装两个应用时，广播会各自起一条线程，两边同时读 known、
+     * 各自往里加自己那个包再写回去 —— 后写的把先写的那个包名抹掉。
+     * 那个包下次启动会被 catchUp 当成「新装」再套一遍规则，
+     * 用户这期间手动给的权限就被撤掉了，正好破坏「只套一次」这条铁律。
+     *
+     * @return 这次有没有真的改到东西（没有规则 / 在白名单 / 已经处理过都返回 false）
      */
-    fun applyNew(ctx: Context, pkg: String) {
+    @Synchronized
+    fun applyNew(ctx: Context, pkg: String): Boolean {
         val known = Store.known(ctx)
-        if (known.contains(pkg)) return
+        if (known.contains(pkg)) return false
 
         if (Store.whitelist(ctx).contains(pkg)) {
             known.add(pkg)
             Store.saveKnown(ctx, known)
-            return
+            return false
         }
 
         val rules = Store.rules(ctx).filter { it.enabled }
+        var changed = false
         if (rules.isNotEmpty()) {
             val changes = apply(ctx, pkg, rules, dryRun = false)
             // 只要动过权限，全量快照就不准了
-            if (changes.isNotEmpty()) PkgRepo.invalidate()
+            if (changes.isNotEmpty()) {
+                changed = true
+                PkgRepo.invalidate()
+            }
         }
 
         known.add(pkg)
         Store.saveKnown(ctx, known)
+        return changed
     }
 
     /**
      * 启动回补：应用被强制停止期间收不到 PACKAGE_ADDED，靠这里补上。
      * 只处理 known 里没有的包，所以不会重复动手。
+     *
+     * 返回**真的被套过规则**的包数，不是「新出现的包数」：没有规则、或在白名单里的
+     * 包也会被记进 known，但它们一条命令都没执行过。以前按新出现的包数报
+     * 「补处理了 N 个新装应用」，点完什么都没变，看着像工具在骗人。
      */
     fun catchUp(ctx: Context): Int {
         if (!Store.seeded(ctx)) return 0
         val known = Store.known(ctx)
         val fresh = PkgRepo.apps(ctx).filter { !known.contains(it.pkg) }
+        var applied = 0
         for (a in fresh) {
             try {
-                applyNew(ctx, a.pkg)
+                if (applyNew(ctx, a.pkg)) applied++
             } catch (_: Throwable) {
             }
         }
-        return fresh.size
+        return applied
     }
 }

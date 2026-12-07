@@ -286,7 +286,7 @@ object Catalog {
 其他系统权限|TURN_SCREEN_ON|唤醒屏幕
 其他系统权限|ACCESS_LAST_KNOWN_CELL_ID|读取最近小区标识
 其他系统权限|RESTART_PACKAGES|重启其他应用
-其他系统权限|KILL_ALL_BACKGROUND_PROCESSES|结束后台进程
+其他系统权限|KILL_ALL_BACKGROUND_PROCESSES|结束后台进程（全部）
 其他系统权限|HIDE_OVERLAY_WINDOWS|隐藏其他应用悬浮层
 其他系统权限|GET_PACKAGE_SIZE|计算应用占用空间
 其他系统权限|DELIVER_COMPANION_MESSAGES|发送伴侣消息

@@ -840,7 +840,9 @@ class AppDetailActivity : Activity() {
                     PkgRepo.refreshPackages(listOf(target))
                     Dirty.mark()
                     ui.post {
-                        if (n > 0) toast("已撤销 $n 项")
+                        // 一项都没撤的时候以前什么都不说，看起来就是「点了没反应」——
+                        // 这个应用可能本来就没有已允许的运行时权限
+                        if (n > 0) toast("已撤销 $n 项") else toast("没有可撤销的运行时权限")
                         reload()
                     }
                 }

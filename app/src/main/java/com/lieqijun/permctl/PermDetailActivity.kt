@@ -189,7 +189,9 @@ class PermDetailActivity : Activity() {
             } else {
                 val snap = PkgRepo.snapshotAll()
                 val declared = PkgRepo.declaredAll(this)
-                val modes = if (op.isEmpty()) emptyMap() else PkgRepo.opModes(op)
+                // op 在这台机器上不存在时不用去反查：四条 query-op 只会各回一句
+                // Unknown operation，页面照样是空的，还白白多等四次 su
+                val modes = if (op.isEmpty() || !opOk) emptyMap() else PkgRepo.opModes(op)
                 for ((pkg, state) in PkgRepo.declaredHolders(declared, snap, perm)) {
                     val isSys = sys.contains(pkg)
                     if (isSys && !showSys) continue
@@ -459,10 +461,18 @@ class PermDetailActivity : Activity() {
             if (o.isNotEmpty()) {
                 // 「每次询问」也会把 op 拨回 default，所以缓存一律要作废
                 PkgRepo.invalidateOp(o)
-                // 「每次询问」「恢复默认」都会把 op 拨回 default，
-                // 而 opModes 不收 default（等于没设），所以这两种没法这样核验
-                if (key != "ask" && key != "default") {
-                    val want = if (key == "op_allow") "allow" else key
+                // 只核验「确实动了 op」的那几个动作。以前只排除了 ask / default，
+                // 于是「撤销权限」（key = revoke）也拿 op 模式去比 —— 比出来的
+                // 永远是「全都没接受」。op 在这台机器上不存在时同理：选项里本来
+                // 就没给那几档，再核验只会给一条假警报。
+                val want = when {
+                    !opOk -> null
+                    key == "op_allow" -> "allow"
+                    key == "allow" || key == "foreground" ||
+                        key == "ignore" || key == "deny" -> key
+                    else -> null
+                }
+                if (want != null) {
                     val now = PkgRepo.opModes(o, force = true)
                     // opModes 不再收 default（那等于「没设」），所以「查不到这个人」
                     // 就是「模式没变成想要的样子」；整个查询为空时不下结论，

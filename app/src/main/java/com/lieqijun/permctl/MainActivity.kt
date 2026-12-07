@@ -211,7 +211,38 @@ class MainActivity : Activity() {
             toast("正在读取…")
             return
         }
-        if (rootOk) refresh(force = true) else boot()
+        if (!rootOk) {
+            boot()
+            return
+        }
+        // 从这一行开始就算「一次读取」：连点只排一次，别让两次检查叠在一起
+        refreshing = true
+        refreshAt = System.currentTimeMillis()
+        b.btnReload.text = "读取中…"
+        // 手动重读时顺手确认一次 root 还在。
+        //
+        // 以前 rootOk 一旦变成 true 就再也不会重新检测，那条「点这里重试」的横幅
+        // 也早就隐藏了 —— 用户在 Magisk 里关掉授权、或常驻会话被系统杀掉之后，
+        // 每次读取都静默失败，界面永远停在旧数据上，还找不到地方重新授权。
+        // 成本只有一条 `id`（走常驻会话时是毫秒级）。
+        io.execute {
+            val ok = RootShell.available()
+            val mode = if (ok) RootShell.mode() else ""
+            ui.post {
+                if (ok) {
+                    b.tvRoot.text = "root：已授权 · $mode"
+                    refresh(force = true)
+                } else {
+                    refreshing = false
+                    rootOk = false
+                    b.barRoot.visibility = View.VISIBLE
+                    b.tvRoot.setTextColor(getColor(R.color.bad))
+                    b.tvRoot.text = "root：已失效 —— 点这里重新授权"
+                    b.btnReload.text = "重新读取"
+                    toast("root 已失效，点顶上那行重试")
+                }
+            }
+        }
     }
 
     // ---------------- 启动与刷新 ----------------
@@ -267,6 +298,10 @@ class MainActivity : Activity() {
     private fun refresh(force: Boolean = false, auto: Boolean = false) {
         refreshing = true
         refreshAt = System.currentTimeMillis()
+        // 拿到 root 之后 barRoot 整行会被隐藏（那一行只剩 root 状态，没必要一直占着），
+        // 而 tvStat 就在那一行里 —— 写在它上面的「读取中…」和「N 个应用」谁也看不见。
+        // 顶栏那颗按钮一直可见，进度放它身上；应用数放标题后面。
+        b.btnReload.text = "读取中…"
         b.tvStat.text = "读取中…"
         io.execute {
             try {
@@ -304,6 +339,8 @@ class MainActivity : Activity() {
                 // 「新装应用权限」页正在看的话也跟着刷一遍：读完之后「能不能改」才是系统清单说了算
                 if (b.page2.visibility == View.VISIBLE) renderNewPerms()
                 b.tvStat.text = "${list.size} 个应用"
+                // 读完了：把顶栏恢复成按钮（应用数由 renderApps 写在标题里）
+                b.btnReload.text = "重新读取"
             }
 
             // 「没有对应权限的 AppOp」那组的「N 个应用允许」。
@@ -392,6 +429,9 @@ class MainActivity : Activity() {
         }
         appAdapter.submit(out)
         b.tvSort.text = "排序：" + SORT_LABELS[sort]
+        // 标题带上「列表里现在有多少个」：root 授权后顶上那行统计条会被整行隐藏，
+        // 这里是唯一还看得见的数字。跟着筛选走，搜完一眼就知道命中几个。
+        b.tvTitle.text = if (apps.isEmpty()) "权限台" else "权限台 · ${out.size} 个应用"
     }
 
     private fun pickSort() {
@@ -683,9 +723,19 @@ class MainActivity : Activity() {
         // 顺序、分组完全一致。两页列的东西不一样时，用户会以为漏了。
         val declCount = permCounts().declared
         // 已经设过规则的权限即使现在没有应用申请，也得留在表里 ——
-        // 否则「设了规则 → 那个应用被卸载 → 这行消失」，规则就成了看不见也删不掉的幽灵
+        // 否则「设了规则 → 那个应用被卸载 → 这行消失」，规则就成了看不见也删不掉的幽灵。
+        //
+        // 注意 op 规则也要算进来：在权限那一行选「忽略」时存的是 KIND_OP（key 是 op 名），
+        // 只收 KIND_PERM 的话，最后那个申请它的应用一卸载，这一行照样消失，
+        // 规则却还挂在 Store 里 —— 同一类幽灵，只是换了个入口。
         val ruled = HashSet<String>()
-        for (r in rules) if (r.kind == KIND_PERM) ruled.add(r.key)
+        for (r in rules) {
+            if (r.kind == KIND_PERM) {
+                ruled.add(r.key)
+            } else {
+                Catalog.opPermHint[r.key]?.let { ruled.add(it) }
+            }
+        }
         val groups = LinkedHashMap<String, ArrayList<ListItem>>()
         ruleQuery = b.etRuleSearch.text?.toString()?.trim()?.lowercase() ?: ""
         val q = ruleQuery

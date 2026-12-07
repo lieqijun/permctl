@@ -224,6 +224,11 @@ object RootShell {
             val probe = s.exec("id")
             if (probe != null && probe.ok && probe.text().contains("uid=0")) return s
             s.kill()
+            // 进程能起来说明这个路径上**确实有 su**，只是这次没给 root（用户点了拒绝、
+            // 或者授权还没生效）。剩下的候选路径指向的是同一个 su，再试一遍只会
+            // 再弹一次授权框 —— 首次启动就变成连着弹八次，还会拖住启动。
+            // 直接停在这里，让上层退回一次性 su（那条路遇到「有 su 但被拒」会立刻返回）。
+            return null
         }
         return null
     }
