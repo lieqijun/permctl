@@ -283,8 +283,8 @@ class PermDetailActivity : Activity() {
             if (m != "ignore" && m != "deny") continue
             // 权限没授予时「包层收紧」和真相一致，不用补查
             if (snap[p]?.get(perm)?.granted != true) continue
-            val uidMode = PkgRepo.opStates(p)[op]
-            if (uidMode.isEmpty() || uidMode == m) continue
+            val uidMode = PkgRepo.opStates(p)[op] ?: continue
+            if (uidMode == m) continue
             if (out == null) out = HashMap(modes)
             out[p] = uidMode
         }
