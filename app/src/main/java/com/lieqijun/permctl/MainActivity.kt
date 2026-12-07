@@ -933,7 +933,16 @@ class MainActivity : Activity() {
             var loaded: ConfigIO.Loaded? = null
             var err: String? = null
             try {
-                loaded = ConfigIO.parse(ConfigIO.read(this, uri))
+                val l = ConfigIO.parse(ConfigIO.read(this, uri))
+                // 「撤销某个权限」这条规则只对 dangerous 权限有意义，别的 `pm revoke` 会直接拒绝。
+                // 从别的机器导进来的文件可能带着这种规则，留着它只会变成一行写着
+                // 「改不动」、徽标却是「不修改」的幽灵 —— 规则在，界面上看不出。
+                // 这里直接筛掉，并算进「跳过」里告诉用户。
+                val (usable, dead) = l.rules.partition {
+                    it.kind != KIND_PERM || PkgRepo.changeable(this, it.key)
+                }
+                loaded = if (dead.isEmpty()) l
+                else ConfigIO.Loaded(usable, l.whitelist, l.skipped + dead.size)
             } catch (e: Throwable) {
                 err = e.message ?: e.javaClass.simpleName
             }
@@ -953,7 +962,7 @@ class MainActivity : Activity() {
     private fun confirmImport(l: ConfigIO.Loaded) {
         val cur = Store.rules(this).size
         val curWl = Store.whitelist(this).size
-        val skip = if (l.skipped > 0) "，另有 ${l.skipped} 条格式不对已跳过" else ""
+        val skip = if (l.skipped > 0) "，另有 ${l.skipped} 条跳过（格式不对或这台机器改不动）" else ""
         AlertDialog.Builder(this)
             .setTitle("导入配置")
             .setMessage(
