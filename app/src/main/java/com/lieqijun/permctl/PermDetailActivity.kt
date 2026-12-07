@@ -248,6 +248,13 @@ class PermDetailActivity : Activity() {
 
         val hints = ArrayList<String>()
         hints.add("允许排最上面")
+        // 「没有对应权限」这一组最容易被误会成「改了没用」：这类 op 系统里没有
+        // 对应的 android.permission.*，能不能拦住行为全看系统代码里怎么查它 ——
+        // 有的用 checkOp 真拦（剪贴板），有的只 noteOp 记一笔。这句写在最上面，
+        // 省得用户改完发现没动静，以为工具坏了。
+        if (opOnlyMode) {
+            hints.add("没有对应的 Android 权限，只有这条 AppOp 在管；其中一部分系统只用来记账，设了不拦行为")
+        }
         if (canPerm) hints.add("点一行可设允许 / 每次询问 / 拒绝")
         if (op.isNotEmpty() && opOk) {
             hints.add(
