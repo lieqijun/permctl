@@ -41,6 +41,9 @@ object ConfigIO {
     /** 规则只允许收紧，导入时同样只认这几种动作 —— 别人手写的文件也不能塞进 grant */
     private val OP_ACTIONS = setOf("ignore", "deny", "foreground")
 
+    /** 权限类的收紧动作：revoke 彻底撤，coarse 只撤精确、保留大致（仅对精确位置有意义） */
+    private val PERM_ACTIONS = setOf("revoke", "coarse")
+
     class Loaded(
         val rules: List<Rule>,
         val whitelist: Set<String>,
@@ -170,7 +173,7 @@ object ConfigIO {
             val key = o.optString("key", "").trim()
             val action = o.optString("action", "").trim().lowercase()
             val ok = when (kind) {
-                KIND_PERM -> action == "revoke"
+                KIND_PERM -> PERM_ACTIONS.contains(action)
                 KIND_OP -> OP_ACTIONS.contains(action)
                 else -> false
             }

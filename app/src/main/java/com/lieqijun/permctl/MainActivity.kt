@@ -88,6 +88,16 @@ class MainActivity : Activity() {
     @Volatile
     private var manageableSet: Set<String> = emptySet()
 
+    /**
+     * 「每个权限多少个已允许 / 多少申请」的缓存。
+     *
+     * [permCounts] 会遍历全量快照和申请清单，几百包乘几十条权限。搜索每敲一个字、
+     * 每切一次页都会触发 [renderPerms] / [renderNewPerms]，每次都现场算一遍等于
+     * 白白在主线程扫几万次。改权限、勾「系统应用」、读完快照时作废，其余复用。
+     */
+    @Volatile
+    private var permCountsCache: PermCounts? = null
+
     /** 上次渲染时 [Dirty.gen] 是多少。回来比一下就知道详情页有没有改过东西 */
     private var seenGen = 0
 
@@ -130,6 +140,8 @@ class MainActivity : Activity() {
         b.cbSys.isChecked = Store.showSys(this)
         b.cbSys.setOnCheckedChangeListener { _, checked ->
             Store.saveShowSys(this, checked)
+            // 「按权限」页的计数按这个开关算（系统应用是否可见），开关变了计数就作废
+            permCountsCache = null
             renderApps()
             // 「按权限」页的「N 个应用」也按这个开关算，不重绘就还是旧数
             renderPerms()
@@ -363,6 +375,8 @@ class MainActivity : Activity() {
                 prepareCatalog()
 
                 val snap = PkgRepo.snapshotAll(force)
+                // 快照换了，每个权限的「已允许 / 申请」计数也作废，下次读时按新快照重算
+                permCountsCache = null
                 val c = HashMap<String, Int>()
                 for ((pkg, m) in snap) {
                     var n = 0
@@ -567,6 +581,13 @@ class MainActivity : Activity() {
     private class PermCounts(val granted: HashMap<String, Int>, val declared: HashMap<String, Int>)
 
     private fun permCounts(): PermCounts {
+        permCountsCache?.let { return it }
+        val v = computePermCounts()
+        permCountsCache = v
+        return v
+    }
+
+    private fun computePermCounts(): PermCounts {
         val showSys = Store.showSys(this)
         val sys = PkgRepo.systemPackages(this)
         val declaredAll = PkgRepo.declaredAll(this)
@@ -872,7 +893,7 @@ class MainActivity : Activity() {
 
         ruleAdapter.submit(out)
         val n = rules.count { it.enabled }
-        b.tvRuleHint.text = "新装应用时的默认动作，默认全部「不修改」；点一行可改成撤销 / 忽略 / 拒绝 / 仅前台允许。" +
+        b.tvRuleHint.text = "新装应用时的默认动作，默认全部「不修改」；点一行可改成撤销 / 仅大致位置 / 忽略 / 拒绝 / 仅前台允许。" +
             "规则只做收紧，不会自动授权；每个新装应用只自动套一次，之后你手动改的不再被覆盖。" +
             "标「改不动」的是安装时授予的普通权限，规则对它不起作用。" +
             (if (n == 0) "" else "当前启用了 $n 条。")
@@ -883,7 +904,7 @@ class MainActivity : Activity() {
         val parts = ArrayList<String>()
         if (perm.isNotEmpty()) {
             val p = rules.firstOrNull { it.kind == KIND_PERM && it.key == perm && it.enabled }
-            if (p != null) parts.add("撤销")
+            if (p != null) parts.add(if (p.action == "coarse") PermActions.T_COARSE else "撤销")
         }
         if (op.isNotEmpty()) {
             val o = rules.firstOrNull { it.kind == KIND_OP && it.key == op && it.enabled }
@@ -1108,6 +1129,13 @@ class MainActivity : Activity() {
         if (canPerm) {
             labels.add("撤销权限（新装时直接拒绝）")
             keys.add("revoke")
+            // 「精确位置」还多一档「仅大致位置」：撤掉精确、保留大致，和手动界面一致。
+            // 新装时这两个权限默认都没授予，coarse 的作用是「万一从备份恢复 / 预装给了
+            // 精确，就撤掉它；大致保持系统默认（应用请求时仍会弹窗，但只能拿大致）」。
+            if (t.perm == PermActions.PERM_FINE) {
+                labels.add(PermActions.T_COARSE + "（撤精确、保留大致）")
+                keys.add("coarse")
+            }
         }
         if (t.op.isNotEmpty()) {
             labels.add(PermActions.T_IGNORE)
@@ -1147,6 +1175,7 @@ class MainActivity : Activity() {
         }
         when (key) {
             "revoke" -> list.add(Rule(KIND_PERM, t.perm, t.label, "revoke", true))
+            "coarse" -> list.add(Rule(KIND_PERM, t.perm, t.label, "coarse", true))
             "", "allow" -> Unit
             else -> list.add(Rule(KIND_OP, t.op, t.label, key, true))
         }

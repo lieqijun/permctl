@@ -96,10 +96,11 @@ object Dirty {
  * 新装默认规则。
  *
  * 只允许「收紧」类动作：
- *  - kind = KIND_PERM，action 固定 revoke
+ *  - kind = KIND_PERM，action 是 revoke（撤销）/ coarse（仅大致位置，只对精确位置有意义）
  *  - kind = KIND_OP，action 是 ignore / deny / foreground
  * 永远不提供 grant / allow —— 规则写错最坏是某个应用缺权限，
- * 而不是一批应用被静默授权。
+ * 而不是一批应用被静默授权。coarse 也属于收紧：它撤掉精确、保留大致，
+ * 绝不主动授给应用更多位置能力。
  */
 data class Rule(
     val kind: Int,

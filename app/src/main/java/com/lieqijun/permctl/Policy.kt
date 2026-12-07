@@ -58,17 +58,31 @@ object Policy {
                     ps = PkgRepo.permStates(pkg)
                     permState = ps
                 }
+                // 「仅大致位置」只撤 FINE、保留 COARSE；「撤销」连 COARSE 一起撤。
+                // 与手动界面里「拒绝 / 仅大致位置」两个动作保持一致 —— 否则新装规则
+                // 设「拒绝」，应用装好后照样能拿到大致位置，又是「说的和做的不一样」。
+                val isCoarse = r.action == "coarse"
+                val isFine = r.key == PermActions.PERM_FINE
                 val cur = ps[r.key]
-                // 已经是拒绝状态，不用动（避免无意义的 pm revoke 把进程杀一遍）
-                if (cur?.granted == false) continue
+                // 精确位置已经撤了，且大致那边也「处理完了」（本来就没给 / 或本就该留）
+                // 才算不用动，避免无意义的 pm revoke 把进程杀一遍
+                val fineDone = cur?.granted == false
+                val coarseDone =
+                    !isFine || isCoarse || ps[PermActions.PERM_COARSE]?.granted != true
+                if (fineDone && coarseDone) continue
 
-                val applied = if (dryRun) false else Shell.setPerm(pkg, r.key, false)
+                var applied = if (dryRun) false else Shell.setPerm(pkg, r.key, false)
+                if (!dryRun && isFine && !isCoarse &&
+                    ps[PermActions.PERM_COARSE]?.granted == true
+                ) {
+                    applied = Shell.setPerm(pkg, PermActions.PERM_COARSE, false) || applied
+                }
                 out.add(
                     Change(
                         pkg = pkg,
                         target = "权限·" + r.label,
                         from = Catalog.permStateText(cur),
-                        to = PermActions.T_DENY,
+                        to = if (isCoarse) PermActions.T_COARSE else PermActions.T_DENY,
                         applied = applied
                     )
                 )
