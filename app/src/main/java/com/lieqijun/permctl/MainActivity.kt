@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -12,9 +13,18 @@ import android.text.TextWatcher
 import android.view.View
 import android.widget.Toast
 import com.lieqijun.permctl.databinding.ActivityMainBinding
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
+
+    private companion object {
+        /** 导出 / 导入的文件选择器请求码，onActivityResult 里靠它们区分回来的结果 */
+        const val REQ_EXPORT = 4001
+        const val REQ_IMPORT = 4002
+    }
 
     private lateinit var b: ActivityMainBinding
     private lateinit var appAdapter: RowAdapter
@@ -185,6 +195,9 @@ class MainActivity : Activity() {
             val t = (ruleAdapter.getItem(pos) as ListItem).payload as? RuleTarget
             if (t != null) askNewPermAction(t)
         }
+
+        b.btnExport.setOnClickListener { exportConfig() }
+        b.btnImport.setOnClickListener { importConfig() }
 
         selectTab(0)
         boot()
@@ -843,6 +856,130 @@ class MainActivity : Activity() {
         }
         return if (parts.isEmpty()) "不修改" to getColor(R.color.neutral)
         else parts.joinToString("·") to getColor(R.color.ok)
+    }
+
+    // ---------------- 配置导出 / 导入 ----------------
+
+    /**
+     * 导出规则和白名单。
+     *
+     * 走系统文件选择器（SAF）而不是自己往某个目录里写：
+     *  - 不用申请存储权限，Android 10 以后也没有合适的权限可申请；
+     *  - 存哪儿、叫什么由用户决定，导出的文件还能直接进网盘 / 聊天窗口。
+     */
+    private fun exportConfig() {
+        if (Store.rules(this).isEmpty() && Store.whitelist(this).isEmpty()) {
+            toast("还没有可导出的配置：规则和白名单都是空的")
+            return
+        }
+        val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.CHINA).format(Date())
+        val i = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/json"
+            putExtra(Intent.EXTRA_TITLE, "permctl-$stamp.json")
+        }
+        try {
+            startActivityForResult(i, REQ_EXPORT)
+        } catch (_: Throwable) {
+            toast("这台设备没有可用的文件管理器，导不出来")
+        }
+    }
+
+    private fun importConfig() {
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            // 不用 application/json：不少文件管理器和网盘会把 .json 报成
+            // application/octet-stream 甚至 text/plain，限定类型就选不到文件了
+            type = "*/*"
+        }
+        try {
+            startActivityForResult(i, REQ_IMPORT)
+        } catch (_: Throwable) {
+            toast("这台设备没有可用的文件管理器，选不了文件")
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (resultCode != RESULT_OK) return
+        val uri: Uri = data?.data ?: return
+        when (requestCode) {
+            REQ_EXPORT -> doExport(uri)
+            REQ_IMPORT -> doImport(uri)
+        }
+    }
+
+    private fun doExport(uri: Uri) {
+        io.execute {
+            var err: String? = null
+            var n = 0
+            var m = 0
+            try {
+                n = Store.rules(this).size
+                m = Store.whitelist(this).size
+                ConfigIO.write(this, uri, ConfigIO.toJson(this))
+            } catch (e: Throwable) {
+                err = e.message ?: e.javaClass.simpleName
+            }
+            ui.post {
+                if (err == null) toast("已导出 $n 条规则、$m 个白名单应用")
+                else toast("导出失败：$err")
+            }
+        }
+    }
+
+    private fun doImport(uri: Uri) {
+        io.execute {
+            var loaded: ConfigIO.Loaded? = null
+            var err: String? = null
+            try {
+                loaded = ConfigIO.parse(ConfigIO.read(this, uri))
+            } catch (e: Throwable) {
+                err = e.message ?: e.javaClass.simpleName
+            }
+            ui.post {
+                val l = loaded
+                if (l == null) toast("导入失败：$err") else confirmImport(l)
+            }
+        }
+    }
+
+    /**
+     * 导入前先把「会发生什么」摊开说：文件里有多少、现在有多少、跳过了几条。
+     *
+     * 直接照文件把攒了几个月的规则换掉，是最不该发生的意外；
+     * 而「合并」和「覆盖」差得远，不能替用户默认选一个。
+     */
+    private fun confirmImport(l: ConfigIO.Loaded) {
+        val cur = Store.rules(this).size
+        val curWl = Store.whitelist(this).size
+        val skip = if (l.skipped > 0) "，另有 ${l.skipped} 条格式不对已跳过" else ""
+        AlertDialog.Builder(this)
+            .setTitle("导入配置")
+            .setMessage(
+                "文件里：${l.rules.size} 条规则、${l.whitelist.size} 个白名单应用$skip。\n" +
+                    "当前：$cur 条规则、$curWl 个白名单应用。\n\n" +
+                    "覆盖 —— 清掉现有的，只留文件里的。\n" +
+                    "合并 —— 保留现有的，同一个权限以文件里的为准。\n\n" +
+                    "导入只影响以后新装的应用，已经装好的不会被重新套一遍。"
+            )
+            .setPositiveButton("覆盖") { _, _ -> applyImport(l, replace = true) }
+            .setNeutralButton("合并") { _, _ -> applyImport(l, replace = false) }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun applyImport(l: ConfigIO.Loaded, replace: Boolean) {
+        val rules = if (replace) l.rules else ConfigIO.merge(Store.rules(this), l.rules)
+        Store.saveRules(this, rules)
+        val wl = Store.whitelist(this)
+        if (replace) wl.clear()
+        wl.addAll(l.whitelist)
+        Store.saveWhitelist(this, wl)
+        renderNewPerms()
+        // 按应用页每行会标「白名单」，那边也得跟着重画
+        renderApps()
+        toast("已导入：${l.rules.size} 条规则、${l.whitelist.size} 个白名单应用")
     }
 
     private fun selectTab(n: Int) {
