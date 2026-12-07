@@ -249,7 +249,10 @@ class PermDetailActivity : Activity() {
         val sb = StringBuilder()
         sb.append(permLabelText).append('\n')
         if (opOnlyMode) {
+            // 「按权限」页那行的徽标是「N 个允许」，这里列的是「设过的所有应用」，
+            // 两个数不一样很正常，但得写出来是哪两个数，否则又成了「两边对不上」
             sb.append(op).append(" · ").append(list.size).append(" 个应用设过")
+            if (okN > 0) sb.append("，其中 ").append(okN).append(" 个允许")
         } else {
             sb.append(perm.removePrefix("android.permission."))
             sb.append(" · ").append(list.size).append(" 个应用申请")

@@ -200,6 +200,23 @@ object RootShell {
         }
     }
 
+    /**
+     * 允许重新尝试建立常驻会话。
+     *
+     * [sessionBroken] 一旦置位就再也不会自己清掉 —— 这是有意的（否则每条命令都要
+     * 白等一次授权超时），但漏了一条：**第一次启动时用户还没在 su 弹窗里点允许**，
+     * 会话建不起来、标记被置位；之后用户点「重试」并真的授权了，`available()` 靠
+     * 一次性 su 也能返回 true，可所有命令从此都走一次性 su —— 每条命令一次进程创建，
+     * 顶栏还一直显示「一次性 su」。这里给一个显式复位入口，重试时调一次。
+     */
+    fun reset() {
+        synchronized(SESSION_LOCK) {
+            sessionBroken = false
+            session?.kill()
+            session = null
+        }
+    }
+
     /** 建会话：用 `id` 探一次，既验证 su 真的给了 uid=0，也验证 shell 读不读 stdin */
     private fun openSession(): Session? {
         for (bin in SU_CANDIDATES) {

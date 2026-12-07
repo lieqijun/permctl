@@ -26,6 +26,20 @@ class MainActivity : Activity() {
 
     private var rootOk = false
     private var busy = false
+
+    /**
+     * 有没有一次读取正在跑。
+     *
+     * 「重新读取」是全量 `dumpsys package`（几 MB、一两秒），连点五下就是五份排队，
+     * 后面几下全在算同一件事 —— 界面看着像卡住。用这个标记把重复点击挡在外面，
+     * 只在用户手动触发的那条路上判断（内部的重读比如补处理之后要照常执行）。
+     */
+    @Volatile
+    private var refreshing = false
+
+    /** 这次读取是什么时候开始的。用来给 [refreshing] 兜底：中途抛异常时别把按钮永远锁死 */
+    @Volatile
+    private var refreshAt = 0L
     private var apps: List<AppEntry> = emptyList()
     private var counts: Map<String, Int> = emptyMap()
     private var query = ""
@@ -142,7 +156,9 @@ class MainActivity : Activity() {
             }
         })
 
-        sort = Store.sort(this)
+        // 存的值理论上只可能是 0..4，但 SharedPreferences 里是什么都有可能
+        // （降级安装、手动改、写坏了），越界会直接在 renderApps 里数组越界崩掉
+        sort = Store.sort(this).coerceIn(0, SORT_LABELS.size - 1)
         b.tvSort.setOnClickListener { pickSort() }
 
         b.lvApps.setOnItemClickListener { _, _, pos, _ ->
@@ -199,6 +215,11 @@ class MainActivity : Activity() {
      * 主界面不会立刻跟着变。想马上看真相就点顶栏那个按钮，别等 TTL。
      */
     private fun reload() {
+        // 60 秒还挂着说明那次读取中途出了岔子，别把按钮永远锁死
+        if (refreshing && System.currentTimeMillis() - refreshAt < 60_000L) {
+            toast("正在读取…")
+            return
+        }
         if (rootOk) refresh(force = true) else boot()
     }
 
@@ -211,6 +232,9 @@ class MainActivity : Activity() {
         b.tvRoot.setTextColor(getColor(R.color.text_primary))
         b.tvStat.text = ""
         io.execute {
+            // 每次启动 / 点「重试」都重新允许建立常驻会话：上一次可能因为
+            // su 还没授权而建失败，那之后所有命令都会退回一次性 su（每条一次进程创建）
+            RootShell.reset()
             val ok = RootShell.available()
             val mode = if (ok) RootShell.mode() else ""
             // 有 root 时 refresh() 里会自己算（那里已经先读过系统危险权限清单，
@@ -247,6 +271,8 @@ class MainActivity : Activity() {
      * @param force true 时丢掉缓存重新 `dumpsys package`；false 时用 PkgRepo 里 5 分钟内的快照。
      */
     private fun refresh(force: Boolean = false) {
+        refreshing = true
+        refreshAt = System.currentTimeMillis()
         b.tvStat.text = "读取中…"
         io.execute {
             try {
@@ -313,8 +339,11 @@ class MainActivity : Activity() {
                 catchRefreshed = true
                 ui.post {
                     toast("补处理了 $caught 个新装应用")
+                    // 内部重读，不走 reload() 的重复点击判断
                     refresh()
                 }
+            } else {
+                ui.post { refreshing = false }
             }
         }
     }
@@ -657,6 +686,10 @@ class MainActivity : Activity() {
         // 和「按权限」页同一套口径：只列真的有应用申请过的权限，
         // 顺序、分组完全一致。两页列的东西不一样时，用户会以为漏了。
         val declCount = permCounts().declared
+        // 已经设过规则的权限即使现在没有应用申请，也得留在表里 ——
+        // 否则「设了规则 → 那个应用被卸载 → 这行消失」，规则就成了看不见也删不掉的幽灵
+        val ruled = HashSet<String>()
+        for (r in rules) if (r.kind == KIND_PERM) ruled.add(r.key)
         val groups = LinkedHashMap<String, ArrayList<ListItem>>()
         ruleQuery = b.etRuleSearch.text?.toString()?.trim()?.lowercase() ?: ""
         val q = ruleQuery
@@ -666,7 +699,7 @@ class MainActivity : Activity() {
                 !opt.name.lowercase().contains(q)
             ) continue
             val decl = declCount[opt.name] ?: 0
-            if (q.isEmpty() && decl == 0) continue
+            if (q.isEmpty() && decl == 0 && !ruled.contains(opt.name)) continue
             val op = Catalog.permToOp[opt.name] ?: ""
             val can = manageableSet.contains(opt.name)
             if (!can) {
@@ -689,7 +722,8 @@ class MainActivity : Activity() {
             groups.getOrPut(opt.group) { ArrayList() }.add(
                 ListItem(
                     title = opt.label,
-                    sub = opt.name.removePrefix("android.permission.") + " · $decl 个申请",
+                    sub = opt.name.removePrefix("android.permission.") + " · $decl 个申请" +
+                        if (decl == 0) " · 规则还在，当前没有应用申请" else "",
                     badge = badge,
                     badgeColor = color,
                     payload = RuleTarget(opt.name, op, opt.label)
