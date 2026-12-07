@@ -343,78 +343,89 @@ class MainActivity : Activity() {
         if (force) PkgRepo.invalidateOps()
         io.execute {
             try {
-                Policy.bootstrap(this)
-            } catch (_: Throwable) {
-            }
-
-            val list = PkgRepo.apps(this)
-            ui.post {
-                apps = list
-                renderApps()
-            }
-
-            // 顺带把按权限页要用的几份数据在后台线程热起来，别留到渲染时再算
-            PkgRepo.dangerousPerms()
-            PkgRepo.declaredAll(this)
-            PkgRepo.systemPackages(this)
-
-            // 权限清单 + 「能不能改」也在后台算：界面线程只拿结果
-            prepareCatalog()
-
-            val snap = PkgRepo.snapshotAll(force)
-            val c = HashMap<String, Int>()
-            for ((pkg, m) in snap) {
-                var n = 0
-                for ((perm, st) in m) {
-                    if (st.granted && Catalog.isSensitive(perm)) n++
+                try {
+                    Policy.bootstrap(this)
+                } catch (_: Throwable) {
                 }
-                c[pkg] = n
-            }
-            ui.post {
-                counts = c
-                renderApps()
-                renderPerms()
-                // 「新装应用权限」页正在看的话也跟着刷一遍：读完之后「能不能改」才是系统清单说了算
-                if (b.page2.visibility == View.VISIBLE) renderNewPerms()
-                b.tvStat.text = "${list.size} 个应用"
-                // 读完了：把顶栏恢复成按钮（应用数由 renderApps 写在标题里）
-                b.btnReload.text = "重新读取"
-            }
 
-            // 「没有对应权限的 AppOp」那组的「N 个应用允许」。
-            // 每条 op 一条 query-op，十来条而已；算完单独刷一次列表，
-            // 不挡着上面那批先渲染 —— 页面先出来，数字后补上。
-            if (Catalog.opOnly.isNotEmpty()) {
-                val lists = HashMap<String, List<String>>()
-                for (op in Catalog.opOnly) {
-                    // 这台机器上没有这条 op（系统版本增删过）也要塞一个空表：
-                    // 跳过的话这一行永远是「…」，看起来像一直在读，其实永远读不出东西
-                    lists[op] = if (Shell.opSupported(op)) PkgRepo.opAllowPackages(op) else emptyList()
+                val list = PkgRepo.apps(this)
+                ui.post {
+                    apps = list
+                    renderApps()
+                }
+
+                // 顺带把按权限页要用的几份数据在后台线程热起来，别留到渲染时再算
+                PkgRepo.dangerousPerms()
+                PkgRepo.declaredAll(this)
+                PkgRepo.systemPackages(this)
+
+                // 权限清单 + 「能不能改」也在后台算：界面线程只拿结果
+                prepareCatalog()
+
+                val snap = PkgRepo.snapshotAll(force)
+                val c = HashMap<String, Int>()
+                for ((pkg, m) in snap) {
+                    var n = 0
+                    for ((perm, st) in m) {
+                        if (st.granted && Catalog.isSensitive(perm)) n++
+                    }
+                    c[pkg] = n
                 }
                 ui.post {
-                    opAllow = lists
-                    if (b.page1.visibility == View.VISIBLE) renderPerms()
+                    counts = c
+                    renderApps()
+                    renderPerms()
+                    // 「新装应用权限」页正在看的话也跟着刷一遍：读完之后「能不能改」才是系统清单说了算
+                    if (b.page2.visibility == View.VISIBLE) renderNewPerms()
+                    b.tvStat.text = "${list.size} 个应用"
+                    // 读完了：把顶栏恢复成按钮（应用数由 renderApps 写在标题里）
+                    b.btnReload.text = "重新读取"
                 }
-            }
 
-            // 被强停期间漏掉的 PACKAGE_ADDED，靠这里补
-            val caught = try {
-                Policy.catchUp(this)
-            } catch (_: Throwable) {
-                0
-            }
-            // 补处理动过权限，快照已经被作废，上面刚渲染的那批数字是旧的。
-            // 再走一次 refresh 把真相读回来 —— 但只允许「续读一层」：
-            // 万一某个包因为异常没被写进 known（下次 catchUp 又会被算成「新装」），
-            // 不加这个门就会 refresh → catchUp → refresh 无限套下去，每次一份几 MB 的 dumpsys。
-            if (caught > 0 && !auto) {
-                ui.post {
-                    toast("补处理了 $caught 个新装应用")
-                    // 内部重读，不走 reload() 的重复点击判断
-                    refresh(auto = true)
+                // 「没有对应权限的 AppOp」那组的「N 个应用允许」。
+                // 每条 op 一条 query-op，十来条而已；算完单独刷一次列表，
+                // 不挡着上面那批先渲染 —— 页面先出来，数字后补上。
+                if (Catalog.opOnly.isNotEmpty()) {
+                    val lists = HashMap<String, List<String>>()
+                    for (op in Catalog.opOnly) {
+                        // 这台机器上没有这条 op（系统版本增删过）也要塞一个空表：
+                        // 跳过的话这一行永远是「…」，看起来像一直在读，其实永远读不出东西
+                        lists[op] = if (Shell.opSupported(op)) PkgRepo.opAllowPackages(op) else emptyList()
+                    }
+                    ui.post {
+                        opAllow = lists
+                        if (b.page1.visibility == View.VISIBLE) renderPerms()
+                    }
                 }
-            } else {
-                ui.post { refreshing = false }
+
+                // 被强停期间漏掉的 PACKAGE_ADDED，靠这里补
+                val caught = try {
+                    Policy.catchUp(this)
+                } catch (_: Throwable) {
+                    0
+                }
+                // 补处理动过权限，快照已经被作废，上面刚渲染的那批数字是旧的。
+                // 再走一次 refresh 把真相读回来 —— 但只允许「续读一层」：
+                // 万一某个包因为异常没被写进 known（下次 catchUp 又会被算成「新装」），
+                // 不加这个门就会 refresh → catchUp → refresh 无限套下去，每次一份几 MB 的 dumpsys。
+                if (caught > 0 && !auto) {
+                    ui.post {
+                        toast("补处理了 $caught 个新装应用")
+                        // 内部重读，不走 reload() 的重复点击判断
+                        refresh(auto = true)
+                    }
+                } else {
+                    ui.post { refreshing = false }
+                }
+            } catch (t: Throwable) {
+                // 任何一步炸掉都要把「读取中…」放掉：以前这里没有兜底，
+                // 一旦抛异常，顶栏那颗按钮就永远停在「读取中…」，
+                // 六十秒内点它只会回一句「正在读取…」—— 用户只能杀进程。
+                ui.post {
+                    refreshing = false
+                    b.btnReload.text = "重新读取"
+                    if (!quiet) toast("读取失败：${t.javaClass.simpleName}")
+                }
             }
         }
     }

@@ -211,12 +211,23 @@ class PermDetailActivity : Activity() {
                 val declared = PkgRepo.declaredAll(this)
                 // op 在这台机器上不存在时不用去反查：四条 query-op 只会各回一句
                 // Unknown operation，页面照样是空的，还白白多等四次 su
-                val modes = if (op.isEmpty() || !opOk) emptyMap() else PkgRepo.opModes(op, force)
+                val modes =
+                    if (op.isEmpty() || !opOk) emptyMap()
+                    else refineModes(PkgRepo.opModes(op, force), snap, perm, op)
                 // 「精确位置」这一页要多看一条：大致位置给了没、它的 op 关没关。
                 // 只看 FINE 会把「只给大致」的那些应用显示成「拒绝」，而它们其实还能定位。
                 val isFine = perm == PermActions.PERM_FINE
                 val coarseModes =
-                    if (isFine) PkgRepo.opModes(PermActions.OP_COARSE, force) else emptyMap()
+                    if (isFine) {
+                        refineModes(
+                            PkgRepo.opModes(PermActions.OP_COARSE, force),
+                            snap,
+                            PermActions.PERM_COARSE,
+                            PermActions.OP_COARSE
+                        )
+                    } else {
+                        emptyMap()
+                    }
                 for ((pkg, state) in PkgRepo.declaredHolders(declared, snap, perm)) {
                     val isSys = sys.contains(pkg)
                     if (isSys && !showSys) continue
@@ -247,6 +258,37 @@ class PermDetailActivity : Activity() {
                 render(out)
             }
         }
+    }
+
+    /**
+     * 用 uid 层的真实模式校正「包层反查」的结果。
+     *
+     * `cmd appops query-op` 只认**包模式**，而系统设置改权限时写的是 **uid 模式**：
+     * 在系统里把某个权限改成「允许」之后，系统会把 uid 层拨成 allow，
+     * 包层还留着我们早先写进去的 ignore。这时反查照样把这个应用算在「忽略」里，
+     * 页面上写「忽略」、系统里其实已经允许 —— 又是一次「两边对不上」。
+     *
+     * 只对**自相矛盾**的那些包补查（包层收紧、权限却授予着），这种包通常只有一两个，
+     * 逐包 `cmd appops get` 的成本可以忽略；正常的包一条命令都不多跑。
+     */
+    private fun refineModes(
+        modes: Map<String, String>,
+        snap: Map<String, Map<String, PermState>>,
+        perm: String,
+        op: String
+    ): Map<String, String> {
+        if (modes.isEmpty() || perm.isEmpty() || op.isEmpty()) return modes
+        var out: MutableMap<String, String>? = null
+        for ((p, m) in modes) {
+            if (m != "ignore" && m != "deny") continue
+            // 权限没授予时「包层收紧」和真相一致，不用补查
+            if (snap[p]?.get(perm)?.granted != true) continue
+            val uidMode = PkgRepo.opStates(p)[op]
+            if (uidMode.isEmpty() || uidMode == m) continue
+            if (out == null) out = HashMap(modes)
+            out[p] = uidMode
+        }
+        return out ?: modes
     }
 
     /**
