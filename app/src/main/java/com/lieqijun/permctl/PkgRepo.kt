@@ -173,6 +173,24 @@ object PkgRepo {
     /** 当前快照（可能为空）。界面统一从这里读，不要各自再存一份，否则两边会不一致 */
     fun snap(): Map<String, Map<String, PermState>> = snapCache ?: emptyMap()
 
+    /**
+     * 把「op 反查」这一族缓存全丢掉，**不动**快照和包清单。
+     *
+     * 从系统设置、别的权限工具回来时用：那边改了 AppOp，权限快照可以由
+     * `snapshotAll(force = true)` 重读，但 op 反查（按权限页的徽标、应用详情里
+     * 的 AppOp 段）是另外一套 5 分钟 TTL 的缓存，不一起丢掉就还是旧值 ——
+     * 表现就是「权限状态更新了，徽标还是老样子」。
+     *
+     * 不用 [invalidate]：那会连包清单、系统包集合一起作废，而这些跟权限无关，
+     * 每次回前台都重算一遍是白等。
+     */
+    fun invalidateOps() {
+        opModeCache.clear()
+        opModeAt.clear()
+        opAllowCache.clear()
+        opAllowAt.clear()
+    }
+
     /** 改了某个 op 之后让它那条反查缓存失效 */
     fun invalidateOp(op: String) {
         opModeCache.remove(op)

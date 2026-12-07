@@ -65,6 +65,9 @@ class PermDetailActivity : Activity() {
     /** 第一次 onResume 是 onCreate 带出来的，不该再读一遍 */
     private var firstResume = true
 
+    /** 上次读取时 [Dirty.gen] 是多少。用来区分「本页刚改过」和「从系统设置回来」 */
+    private var seenGen = 0
+
     private class Row(
         val pkg: String,
         val label: String,
@@ -134,7 +137,15 @@ class PermDetailActivity : Activity() {
             firstResume = false
             return
         }
-        load()
+        // 本页刚改过（点行设了动作）：快照已经就地更新，用缓存重画就够。
+        // 没改过却回到前台，多半是刚从系统设置回来 —— 那边改的东西不会改 Dirty，
+        // 缓存里还是 5 分钟前的旧值，必须丢掉重读，否则就是「系统里改完、这里没变」。
+        if (seenGen != Dirty.gen) {
+            seenGen = Dirty.gen
+            load()
+        } else {
+            load(force = true)
+        }
     }
 
     /**
@@ -157,9 +168,14 @@ class PermDetailActivity : Activity() {
 
     // ---------------- 读取 ----------------
 
-    private fun load() {
+    /**
+     * @param force 丢掉快照和 op 反查缓存重读。从系统设置回来时必须为 true ——
+     *              那边改的是权限和 AppOp，两边缓存都有 5 分钟 TTL，不丢就看不到。
+     */
+    private fun load(force: Boolean = false) {
         // 缓存命中就不闪「读取中…」，直接拿旧内容重绘
-        if (!PkgRepo.hasSnapshot()) b.tvHead.text = "读取中…"
+        if (!PkgRepo.hasSnapshot() || force) b.tvHead.text = "读取中…"
+        if (force) PkgRepo.invalidateOps()
         io.execute {
             // 先拿到系统认定的危险权限清单，「能不能改」以它为准
             PkgRepo.dangerousPerms()
@@ -175,7 +191,7 @@ class PermDetailActivity : Activity() {
             if (opOnlyMode) {
                 // 只列「被显式设过」的应用：query-op 连 default 一起返回，
                 // 把 default 也收进来就是全机三百个应用，列表还不如不列
-                for ((pkg, mode) in PkgRepo.opModes(op)) {
+                for ((pkg, mode) in PkgRepo.opModes(op, force)) {
                     if (mode == "default") continue
                     val isSys = sys.contains(pkg)
                     if (isSys && !showSys) continue
@@ -191,16 +207,16 @@ class PermDetailActivity : Activity() {
                     )
                 }
             } else {
-                val snap = PkgRepo.snapshotAll()
+                val snap = PkgRepo.snapshotAll(force)
                 val declared = PkgRepo.declaredAll(this)
                 // op 在这台机器上不存在时不用去反查：四条 query-op 只会各回一句
                 // Unknown operation，页面照样是空的，还白白多等四次 su
-                val modes = if (op.isEmpty() || !opOk) emptyMap() else PkgRepo.opModes(op)
+                val modes = if (op.isEmpty() || !opOk) emptyMap() else PkgRepo.opModes(op, force)
                 // 「精确位置」这一页要多看一条：大致位置给了没、它的 op 关没关。
                 // 只看 FINE 会把「只给大致」的那些应用显示成「拒绝」，而它们其实还能定位。
                 val isFine = perm == PermActions.PERM_FINE
                 val coarseModes =
-                    if (isFine) PkgRepo.opModes(PermActions.OP_COARSE) else emptyMap()
+                    if (isFine) PkgRepo.opModes(PermActions.OP_COARSE, force) else emptyMap()
                 for ((pkg, state) in PkgRepo.declaredHolders(declared, snap, perm)) {
                     val isSys = sys.contains(pkg)
                     if (isSys && !showSys) continue
@@ -225,6 +241,9 @@ class PermDetailActivity : Activity() {
             )
             ui.post {
                 b.tvBarTitle.text = permLabelText
+                // 记下这次读的是哪一代：之后回到前台时，代数没变才说明是外部改动，
+                // 那时必须丢缓存重读，不能拿这一份当「最新的」
+                seenGen = Dirty.gen
                 render(out)
             }
         }

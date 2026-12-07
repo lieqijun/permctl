@@ -91,6 +91,9 @@ class MainActivity : Activity() {
     /** 上次渲染时 [Dirty.gen] 是多少。回来比一下就知道详情页有没有改过东西 */
     private var seenGen = 0
 
+    /** 第一次 onResume 是 onCreate 带出来的，boot() 已经 force 读过一遍，别再来一次 */
+    private var firstResume = true
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         b = ActivityMainBinding.inflate(layoutInflater)
@@ -205,12 +208,25 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        // 比代数而不是布尔：从应用详情跳到按权限详情连着改了几处，再退回来，
-        // 只要代数变了就重读一次 —— 缓存里那几个包详情页已经回读过，命中即秒回
+        if (firstResume) {
+            firstResume = false
+            return
+        }
+        if (!rootOk) return
+        // 一次读取还没跑完（比如刚启动那份还在算）就别再叠一份
+        if (refreshing && System.currentTimeMillis() - refreshAt < 20_000L) return
+        // 本应用刚改过：详情页已经把新状态写回快照，用缓存重画就够 ——
+        // 比代数而不是布尔：连着改几处，只要代数变了就重画一次
         if (seenGen != Dirty.gen) {
             seenGen = Dirty.gen
-            if (rootOk) refresh()
+            refresh()
+            return
         }
+        // 没改过却回到前台：多半是刚从系统设置、别的权限工具那边回来。
+        // 快照有 5 分钟 TTL、op 反查也有一份缓存，不重读的话界面就停在你离开前
+        // 的状态 —— 这正是「系统里改完了，权限台没同步」。这里丢掉缓存静默重读：
+        // 不闪「读取中…」，读完直接把列表替换掉。
+        refresh(force = true, quiet = true)
     }
 
     /**
@@ -308,15 +324,23 @@ class MainActivity : Activity() {
      * @param auto  true 表示这次是「补处理新装之后」的续读。续读自己不再触发续读，
      *              递归只有一层 —— 以前用「一辈子只补刷一次」的布尔，第二次装应用
      *              就不再刷新，界面停在新装之前的数字上。
+     * @param quiet true 表示后台静默重读：不把顶栏改成「读取中…」，读完直接替换。
+     *              从系统设置回来时用 —— 用户刚在那边看到「已允许」，回来却先看到
+     *              满屏「读取中」，比多等半秒更难受。
      */
-    private fun refresh(force: Boolean = false, auto: Boolean = false) {
+    private fun refresh(force: Boolean = false, auto: Boolean = false, quiet: Boolean = false) {
         refreshing = true
         refreshAt = System.currentTimeMillis()
         // 拿到 root 之后 barRoot 整行会被隐藏（那一行只剩 root 状态，没必要一直占着），
         // 而 tvStat 就在那一行里 —— 写在它上面的「读取中…」和「N 个应用」谁也看不见。
         // 顶栏那颗按钮一直可见，进度放它身上；应用数放标题后面。
-        b.btnReload.text = "读取中…"
-        b.tvStat.text = "读取中…"
+        if (!quiet) {
+            b.btnReload.text = "读取中…"
+            b.tvStat.text = "读取中…"
+        }
+        // 重读权限的同时把 op 反查缓存也丢掉：那一套是另外的 5 分钟 TTL，
+        // 只 force 快照的话会出现「权限状态新了、徽标还是旧的」。
+        if (force) PkgRepo.invalidateOps()
         io.execute {
             try {
                 Policy.bootstrap(this)
