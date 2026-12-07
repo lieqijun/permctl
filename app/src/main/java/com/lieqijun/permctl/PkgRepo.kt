@@ -36,9 +36,15 @@ object PkgRepo {
      *   android.permission.CAMERA: granted=true, flags=[ USER_SET|USER_SENSITIVE_WHEN_GRANTED]
      *   android.permission.CAMERA: granted=false, flags=[]
      * flags 那一段是可选的，install permissions 段就没有。
+     *
+     * 名字不再写死 `android.permission.`：厂商和第三方应用也会定义自己的权限
+     * （`com.meizu.flyme.permission.PUSH`、`com.tencent.mm.permission.MM_MESSAGE`），
+     * 应用申请了它们，dumpsys 里同样有 `granted=` 行。只认 android 前缀的话，
+     * 这些行会被当成「系统里没有记录」，界面就显示成「未授予」—— 明明装的时候就给了。
+     * 要求名字里带点号，是为了不误吃 `install permissions:` 这类段标题。
      */
     private val PERM_RE = Regex(
-        """^\s+(android\.permission\.[A-Z0-9_]+): granted=(true|false)(?:,\s*flags=\[([^\]]*)\])?""",
+        """^\s+([A-Za-z][A-Za-z0-9_.]*\.[A-Za-z0-9_]+): granted=(true|false)(?:,\s*flags=\[([^\]]*)\])?""",
         RegexOption.MULTILINE
     )
 
@@ -519,6 +525,34 @@ object PkgRepo {
         return out.sorted()
     }
 
+    /** Android 自带权限。其余前缀（com.meizu.*、com.tencent.mm.*…）都是厂商/应用自己定义的 */
+    fun isPlatformPerm(name: String): Boolean = name.startsWith("android.permission.")
+
+    private val ownerCache = HashMap<String, String>()
+
+    /**
+     * 这条权限是谁定义的（定义方的包名）。
+     *
+     * `com.meizu.flyme.permission.PUSH` 不是「组件」，而是 Flyme 框架声明的一条权限，
+     * 应用只是在清单里 `uses-permission` 了它。要讲清楚这件事，得说得出定义方是谁 ——
+     * 优先问 PackageManager（`PermissionInfo.packageName` 就是定义它的那个包），
+     * 查不到再按 `xxx.permission.YYY` 的命名惯例截前一段。
+     */
+    fun permOwner(ctx: Context, name: String): String {
+        ownerCache[name]?.let { return it }
+        var v = ""
+        try {
+            v = ctx.packageManager.getPermissionInfo(name, 0).packageName ?: ""
+        } catch (_: Throwable) {
+        }
+        if (v.isEmpty()) {
+            val i = name.lastIndexOf(".permission.")
+            if (i > 0) v = name.substring(0, i)
+        }
+        ownerCache[name] = v
+        return v
+    }
+
     /**
      * 权限的中文名。
      *
@@ -530,11 +564,16 @@ object PkgRepo {
      *  4. 常量名（去掉 `android.permission.` 前缀）
      *
      * 第 2 步会拒绝两种情况：和常量名一样（说明没翻译）、太长（那是描述不是名字）。
+     *
+     * 第三方权限（`com.meizu.flyme.permission.PUSH`）走另一条路：它们的名字里带包名，
+     * 按 `_` 拆词直译只会得到半成品，所以直接用系统给的名字；系统没有中文名时
+     * 取最后一段（`PUSH`），完整名字留在副标题里 —— 那一整串写进标题会把行挤爆。
      */
     fun permLabel(ctx: Context, name: String): String {
         if (Catalog.isKnownPerm(name)) return Catalog.permLabel(name)
         permLabelCache[name]?.let { return it }
 
+        val platform = isPlatformPerm(name)
         val short = name.removePrefix("android.permission.")
         var sys = ""
         try {
@@ -543,10 +582,13 @@ object PkgRepo {
             if (sys == name || sys == short || sys.length > 20) sys = ""
         } catch (_: Throwable) {
         }
-        // 系统给的名字是英文（没有汉字）就不如按词直译：用户要的是中文界面
         val v = when {
             sys.isNotEmpty() && Catalog.hasCjk(sys) -> sys
-            else -> Catalog.literalLabel(short).ifEmpty { sys.ifEmpty { short } }
+            // 系统给的名字是英文（没有汉字）就不如按词直译：用户要的是中文界面
+            platform -> Catalog.literalLabel(short).ifEmpty { sys.ifEmpty { short } }
+            // 第三方权限：不拆词翻译，末段就是它的本名（PUSH / C2D_MESSAGE）
+            sys.isNotEmpty() -> sys
+            else -> short.substringAfterLast('.').ifEmpty { short }
         }
         permLabelCache[name] = v
         return v

@@ -196,6 +196,21 @@ class AppDetailActivity : Activity() {
                 if (ox != oy) ox.compareTo(oy)
                 else Catalog.zhCompare(PkgRepo.permLabel(this, x), PkgRepo.permLabel(this, y))
             })
+        // Android 自带的权限和厂商/第三方定义的权限分开摆。
+        //
+        // 后者不是「组件」，是别的包声明的一条权限（`com.meizu.flyme.permission.PUSH`
+        // 就是 Flyme 框架定义的推送权限）：应用在清单里 `uses-permission` 了它，
+        // 系统安装时按它的保护级别直接授予。名字里带定义方的包名，混在系统权限里
+        // 看着像乱码，还会把真正能改的那几条挤到下面。
+        val platformPerms = permList.filter { PkgRepo.isPlatformPerm(it) }
+        val vendorPerms = permList.filter { !PkgRepo.isPlatformPerm(it) }
+
+        b.tvPermHead.text = when {
+            q.isNotEmpty() -> "申请的权限 · 搜索「$q」"
+            vendorPerms.isEmpty() -> "申请的权限 · ${platformPerms.size} 项"
+            else -> "申请的权限 · ${platformPerms.size} 项 · 另有 ${vendorPerms.size} 项厂商/第三方"
+        }
+
         if (permList.isEmpty()) {
             note(
                 b.llPerms,
@@ -219,7 +234,7 @@ class AppDetailActivity : Activity() {
                 color = getColor(R.color.accent)
             ) { confirmXml(drifted, false) }
         }
-        for (name in permList) {
+        for (name in platformPerms) {
             val st = curPerms[name]
             val can = PkgRepo.changeable(this, name)
             // 普通权限 / 签名权限 `pm` 改不动，但很多是「权限 + AppOp 双闸门」，
@@ -244,6 +259,17 @@ class AppDetailActivity : Activity() {
                 state = eff.label,
                 color = PermActions.colorOf(this, eff.lv)
             ) { askPermActions(name, can, op) }
+        }
+
+        // 厂商 / 第三方权限单独一段：它们不是系统权限，也基本没有开关，
+        // 摆在这儿是为了「申请了什么都看得见」，而不是混进上面那堆里制造噪音
+        if (vendorPerms.isNotEmpty()) {
+            section(
+                b.llPerms,
+                "厂商 / 第三方权限（${vendorPerms.size}）",
+                "不是 Android 自带权限：由别的包（框架或应用）定义，本应用在清单里申请了它们"
+            )
+            for (name in vendorPerms) vendorRow(name)
         }
 
         // ---- AppOps ----
@@ -338,6 +364,63 @@ class AppDetailActivity : Activity() {
         val pad = (14 * resources.displayMetrics.density).toInt()
         tv.setPadding(pad, pad, pad, pad)
         container.addView(tv)
+    }
+
+    /**
+     * 权限段里的小标题（系统权限 / 厂商第三方权限）。
+     *
+     * 用和页面顶部同样的 header 底色，让它看起来是「分组」而不是「一行数据」。
+     */
+    private fun section(container: LinearLayout, title: String, sub: String) {
+        val d = resources.displayMetrics.density
+        val head = TextView(this)
+        head.text = title
+        head.textSize = 12f
+        head.setTextColor(getColor(R.color.text_primary))
+        head.setBackgroundColor(getColor(R.color.header_bg))
+        head.setPadding((16 * d).toInt(), (10 * d).toInt(), (16 * d).toInt(), 0)
+        container.addView(head)
+
+        val tail = TextView(this)
+        tail.text = sub
+        tail.textSize = 11f
+        tail.setTextColor(getColor(R.color.text_secondary))
+        tail.setBackgroundColor(getColor(R.color.header_bg))
+        tail.setPadding((16 * d).toInt(), (2 * d).toInt(), (16 * d).toInt(), (10 * d).toInt())
+        container.addView(tail)
+    }
+
+    /**
+     * 一行「厂商 / 第三方权限」。
+     *
+     * 这类权限（`com.meizu.flyme.permission.PUSH` 这种）不是组件，是别的包声明的一条权限，
+     * 本应用在清单里申请了它。没有运行时开关、也没有对应 AppOp，所以点开只说明
+     * 它是什么、谁定义的、真要去掉能怎么做。
+     *
+     * 标题只放短名（PUSH）：整串 `com.meizu.flyme.permission.PUSH` 写进标题，
+     * 右边那列状态会被挤掉，看起来更乱。完整名字放在副标题里，随时能核对。
+     */
+    private fun vendorRow(name: String) {
+        val st = curPerms[name]
+        val owner = PkgRepo.permOwner(this, name)
+        // 少数厂商权限的保护级别就是 dangerous（例如某些推送/账号权限），
+        // 那种 `pm` 是能改的，别一律当「改不动」处理
+        val can = PkgRepo.changeable(this, name)
+        val eff = PermActions.effective("", st, hasPerm = true, absent = "未记录")
+        val sub = buildString {
+            append(name)
+            if (owner.isNotEmpty()) append(" · 由 ").append(owner).append(" 定义")
+            if (can) append(" · 运行时权限")
+        }
+        addRow(
+            container = b.llPerms,
+            title = PkgRepo.permLabel(this, name),
+            sub = sub,
+            state = eff.label,
+            color = PermActions.colorOf(this, eff.lv)
+        ) {
+            if (can) showPermActionDialog(name, true, null) else showNoLever(name)
+        }
     }
 
     // ---------------- 改权限 ----------------
@@ -475,7 +558,26 @@ class AppDetailActivity : Activity() {
         val gated = Catalog.gatedBy[perm.removePrefix("android.permission.")]
         val page = systemPageFor(perm)
 
-        val msg = StringBuilder(PermActions.noLeverNote(perm))
+        // 第三方权限用另一套说法：它压根不是系统权限，说「安装时授予的普通权限」会误导
+        val msg = StringBuilder()
+        if (!PkgRepo.isPlatformPerm(perm)) {
+            val owner = PkgRepo.permOwner(this, perm)
+            msg.append("这不是 Android 自带权限，是")
+            if (owner.isNotEmpty()) msg.append("「").append(owner).append("」") else msg.append("别的包")
+            msg.append("自己定义的一条权限，完整名字是 ")
+            msg.append(perm).append("。\n\n")
+            msg.append("本应用只是在清单里申请了它（uses-permission），")
+            msg.append("由定义它的那个包按保护级别（普通 / 签名 / 危险）决定谁能拿到 —— ")
+            msg.append("系统在安装时就定好了，没有运行时开关，也没有对应的 AppOp，")
+            msg.append("所以界面上那些开关跟它不是一回事。\n\n")
+            msg.append("这类权限控制的是「应用之间」的信任关系（比如能不能接收 Flyme 推送），")
+            msg.append("撤掉通常只会让对应功能失效，不会让它更安全。")
+            if (state == PackagesXml.ST_GRANTED || state == PackagesXml.ST_REVOKED) {
+                msg.append("\n\n真要撤，只能改 packages.xml 的授予记录，改完必须重启。")
+            }
+        } else {
+            msg.append(PermActions.noLeverNote(perm))
+        }
         when (state) {
             PackagesXml.ST_MISSING -> msg.append(
                 "\n\npackages.xml 里没有它的授予记录（系统按包属性直接给的常常不落记录），" +
