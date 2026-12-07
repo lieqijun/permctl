@@ -395,11 +395,19 @@ class PermDetailActivity : Activity() {
             } else {
                 PermActions.noLeverNote(perm)
             }
-            AlertDialog.Builder(this)
+            val gated = if (opOnlyMode) null else Catalog.gatedBy[perm.removePrefix("android.permission.")]
+            val d = AlertDialog.Builder(this)
                 .setTitle("$permLabelText · 改不动")
                 .setMessage(msg)
-                .setPositiveButton("知道了", null)
-                .show()
+            // 它自己改不动，但它挂着的那条闸门往往能改 —— 直接把入口摆出来，
+            // 比让人读完一段「实际上受 XX 控制」再自己去翻列表强
+            if (!gated.isNullOrEmpty()) {
+                d.setPositiveButton(Gate.buttonText(this, gated)) { _, _ -> Gate.open(this, gated) }
+                d.setNegativeButton("取消", null)
+            } else {
+                d.setPositiveButton("知道了", null)
+            }
+            d.show()
             return
         }
         AlertDialog.Builder(this)

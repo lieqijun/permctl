@@ -1,5 +1,10 @@
 package com.lieqijun.permctl
 
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Context
+import android.content.Intent
+
 /**
  * 一个权限 / 一条 AppOp 能做的动作。
  *
@@ -107,30 +112,63 @@ object PermActions {
     }
 
     /**
-     * 「命令改不动」的权限，说清楚到底为什么、以及还能怎么办。
+     * 「命令改不动」的权限：只说两件事 —— 为什么改不动，以及它实际受谁控制。
      *
-     * 以前只有一句「这个权限没法用命令改」，用户没法判断是工具没做还是系统不给。
-     * 只说「系统不给」也不够 —— 用户接下来一定会问「那我怎么才能关掉它」。
-     * 所以除了原因，把三条真正可行的路一并写出来。
+     * 这里原来挂着「四条可行的路」，越写越长，而人点这一行时想要的其实是一个按钮。
+     * 现在路径交给按钮（打开对应权限 / 写入撤销），文字只负责解释。
      */
     fun noLeverNote(perm: String): String {
         val short = perm.removePrefix("android.permission.")
         val gated = Catalog.gatedBy[short]
         val sb = StringBuilder()
-        sb.append("这是「安装时授予」的普通权限：系统在安装那一刻就给了，没有运行时开关，")
+        sb.append("这是「安装时授予」的普通权限：装上的那一刻系统就给了，没有运行时开关，")
         sb.append("`pm` 和 `appops` 都改不动 —— 不是这个工具没做。")
         if (!gated.isNullOrEmpty()) {
             sb.append("\n\n它的实际能力挂在「")
             sb.append(gated.joinToString("」「") { Catalog.permLabel("android.permission.$it") })
-            sb.append("」上。想拦住行为，去关那一个才有用。")
+            sb.append("」上，想拦住行为只能去关那一条。")
+        } else {
+            sb.append("\n\n它没有对应的 AppOp，也不依赖别的权限，所以除了它自己的授予记录，")
+            sb.append("没有别的闸门可关。")
         }
-        sb.append("\n\n真要改掉它，只有这几条路：")
-        sb.append("\n① 它有对应 AppOp 的话，改那条 AppOp（这算「拦行为」，不是「撤权限」）；")
-        sb.append("\n② 停用或卸载这个应用；")
-        sb.append("\n③ 改 APK 的 AndroidManifest.xml 去掉这条声明，重新签名安装；")
-        sb.append("\n④ 用 root 把 /data/system/packages.xml 里这条授予记录改成未授予 —— ")
-        sb.append("在「按应用」里点开应用、再点这条权限就能写。代价是必须重启才生效，")
-        sb.append("而且应用升级/重装后系统会重新授予，得再写一次。")
         return sb.toString()
+    }
+}
+
+/**
+ * 「这条权限实际受谁控制」的跳转。
+ *
+ * `FOREGROUND_SERVICE_CAMERA` 受 `CAMERA` 管、`HIGH_SAMPLING_RATE_SENSORS` 受
+ * `BODY_SENSORS` 管 —— 这种权限自己改不动，但那条闸门是可改的运行时权限。
+ * 这里统一负责按钮文字和跳转，两个弹窗（应用详情、按权限）共用一份，
+ * 免得同一个动作在两边叫两个名字。
+ */
+object Gate {
+
+    private const val FULL = "android.permission."
+
+    /** 只有一个就写清名字，多个就走「…」弹选择 */
+    fun buttonText(ctx: Context, gated: List<String>): String =
+        if (gated.size == 1) "打开「" + PkgRepo.permLabel(ctx, FULL + gated[0]) + "」"
+        else "打开实际权限…"
+
+    fun open(activity: Activity, gated: List<String>) {
+        if (gated.isEmpty()) return
+        if (gated.size == 1) {
+            jump(activity, gated[0])
+            return
+        }
+        val labels = gated.map { PkgRepo.permLabel(activity, FULL + it) }
+        AlertDialog.Builder(activity)
+            .setTitle("实际能力挂在")
+            .setItems(labels.toTypedArray()) { _, w -> jump(activity, gated[w]) }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun jump(activity: Activity, short: String) {
+        activity.startActivity(
+            Intent(activity, PermDetailActivity::class.java).putExtra("perm", FULL + short)
+        )
     }
 }

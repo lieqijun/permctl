@@ -52,7 +52,39 @@ object PackagesXml {
 
     class Res(val ok: Boolean, val msg: String)
 
+    /** [probe] 的结果：文件里写着「已授予」 */
+    const val ST_GRANTED = 1
+
+    /** [probe] 的结果：文件里写着「未授予」 */
+    const val ST_REVOKED = 0
+
+    /** [probe] 的结果：这个包的 `<perms>` 里根本没有这条记录，翻不了 */
+    const val ST_MISSING = -1
+
+    /** [probe] 的结果：读不到文件 */
+    const val ST_ERROR = -2
+
     fun backupPath(): String = BAK
+
+    /**
+     * 这条记录在 packages.xml 里长什么样。
+     *
+     * 必须先探再给按钮：这个包的 `<perms>` 里有的权限有记录、有的没有
+     * （系统按包属性/共享 uid 直接给的常常不落记录），没记录就没得翻 ——
+     * 不探就直接给「写入撤销」，用户点下去只会收到一句「找不到记录」。
+     */
+    fun probe(pkg: String, perm: String): Int {
+        if (!SAFE.matches(pkg) || !SAFE.matches(perm)) return ST_ERROR
+        val r = RootShell.run("cat $FILE")
+        if (!r.ok || r.out.isEmpty()) return ST_ERROR
+        val text = String(r.out, Charsets.ISO_8859_1)
+        val span = itemSpan(text, pkg, perm) ?: return ST_MISSING
+        return when (attr(text.substring(span[0], span[1]), "granted")) {
+            "true" -> ST_GRANTED
+            "false" -> ST_REVOKED
+            else -> ST_MISSING
+        }
+    }
 
     /**
      * 把 [pkg] 的 [perm] 记录改成「授予 / 未授予」。
@@ -134,6 +166,18 @@ object PackagesXml {
      *  - `<perms>` 可能写成单行（`<perms><item …/></perms>`），所以不能按行扫。
      */
     private fun flip(text: String, pkg: String, perm: String, want: Boolean): String? {
+        val span = itemSpan(text, pkg, perm) ?: return null
+        val tag = text.substring(span[0], span[1])
+        val g = attr(tag, "granted") ?: return null
+        val v = if (want) "true" else "false"
+        if (g == v) return text
+        val newTag = tag.replaceFirst(Regex("granted=\"(true|false)\""), "granted=\"$v\"")
+        if (newTag == tag) return null
+        return text.substring(0, span[0]) + newTag + text.substring(span[1])
+    }
+
+    /** 定位 `<item name="perm" …>` 这一个标签在全文里的 [起, 止) 区间 */
+    private fun itemSpan(text: String, pkg: String, perm: String): IntArray? {
         val ps = packageStart(text, pkg) ?: return null
         val pe = text.indexOf("</package>", ps)
         if (pe < 0) return null
@@ -148,15 +192,7 @@ object PackagesXml {
             if (s < 0 || s >= b) return null
             val e = text.indexOf('>', s)
             if (e < 0 || e > b) return null
-            val tag = text.substring(s, e + 1)
-            if (attr(tag, "name") == perm) {
-                val g = attr(tag, "granted") ?: return null
-                val v = if (want) "true" else "false"
-                if (g == v) return text
-                val newTag = tag.replaceFirst(Regex("granted=\"(true|false)\""), "granted=\"$v\"")
-                if (newTag == tag) return null
-                return text.substring(0, s) + newTag + text.substring(e + 1)
-            }
+            if (attr(text.substring(s, e + 1), "name") == perm) return intArrayOf(s, e + 1)
             i = e + 1
         }
     }

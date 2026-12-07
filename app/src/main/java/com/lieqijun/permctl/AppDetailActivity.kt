@@ -409,31 +409,74 @@ class AppDetailActivity : Activity() {
     }
 
     /**
-     * 「pm 改不动、也没有 AppOp」的兜底：直接改 packages.xml 里那条授予记录。
+     * 「pm 改不动、也没有 AppOp」的兜底：说清它实际受谁控制，能跳就跳过去。
      *
-     * 代价必须写在弹窗里 —— 要重启才生效，升级/重装后会被系统重置。
-     * 不写清楚，用户按完发现没变化，只会以为工具坏了。
+     * 先探一次 packages.xml：有的权限这个包里有授予记录、有的没有（系统按包属性
+     * 直接给的常常不落记录）。没记录就翻不了，所以「写入撤销」只在确实能写时才给 ——
+     * 而不是点了才回一句「找不到记录」，那正是「有的能写有的不能写」看起来莫名其妙的原因。
      */
     private fun showNoLever(perm: String) {
-        val label = PkgRepo.permLabel(this, perm)
-        val granted = curPerms[perm]?.granted == true
-        val page = systemPageFor(perm)
-        val tracked = Store.xmlRevokedOf(this, pkg).contains(perm)
-        val msg = buildString {
-            append(PermActions.noLeverNote(perm))
-            if (tracked) {
-                append("\n\n当前仍显示为授予：可能还没重启生效，也可能已被系统在升级/重装时重置。")
-            }
+        io.execute {
+            val state = PackagesXml.probe(pkg, perm)
+            ui.post { drawNoLever(perm, state) }
         }
+    }
+
+    private fun drawNoLever(perm: String, state: Int) {
+        val label = PkgRepo.permLabel(this, perm)
+        val gated = Catalog.gatedBy[perm.removePrefix("android.permission.")]
+        val page = systemPageFor(perm)
+
+        val msg = StringBuilder(PermActions.noLeverNote(perm))
+        when (state) {
+            PackagesXml.ST_MISSING -> msg.append(
+                "\n\npackages.xml 里没有它的授予记录（系统按包属性直接给的常常不落记录），" +
+                    "所以没法从这里写。"
+            )
+            PackagesXml.ST_ERROR -> msg.append("\n\n读不到 packages.xml（root 被拒？），这条路暂时用不了。")
+            PackagesXml.ST_REVOKED -> msg.append("\n\npackages.xml 里现在记的是「未授予」，重启之后才真的生效。")
+        }
+
+        // 动作按「最想点的」排序：先跳到真正管这条能力的权限，再是写记录，最后是系统页面
+        val keys = ArrayList<String>(2)
+        val labels = ArrayList<String>(2)
+        if (!gated.isNullOrEmpty()) {
+            keys.add("gate")
+            labels.add(Gate.buttonText(this, gated))
+        }
+        if (state == PackagesXml.ST_GRANTED || state == PackagesXml.ST_REVOKED) {
+            keys.add("xml")
+            labels.add(if (state == PackagesXml.ST_GRANTED) "写入撤销" else "写回授予")
+        }
+        if (page != null && keys.size < 2) {
+            keys.add("page")
+            labels.add("打开系统设置页")
+        }
+
         val d = AlertDialog.Builder(this)
             .setTitle("$label · 改不动")
-            .setMessage(msg)
-            .setPositiveButton(if (granted) "写入撤销" else "写回授予") { _, _ ->
-                confirmXml(listOf(perm), !granted)
+            .setMessage(msg.toString())
+        when (keys.size) {
+            0 -> d.setPositiveButton("知道了", null)
+            1 -> {
+                d.setPositiveButton(labels[0]) { _, _ -> runLever(keys[0], perm, gated, page, state) }
+                d.setNegativeButton("取消", null)
             }
-            .setNegativeButton("取消", null)
-        if (page != null) d.setNeutralButton("打开系统开关") { _, _ -> openSystemPage(perm, page) }
+            else -> {
+                d.setPositiveButton(labels[0]) { _, _ -> runLever(keys[0], perm, gated, page, state) }
+                d.setNeutralButton(labels[1]) { _, _ -> runLever(keys[1], perm, gated, page, state) }
+                d.setNegativeButton("取消", null)
+            }
+        }
         d.show()
+    }
+
+    private fun runLever(key: String, perm: String, gated: List<String>?, page: String?, state: Int) {
+        when (key) {
+            "gate" -> if (gated != null) Gate.open(this, gated)
+            "xml" -> confirmXml(listOf(perm), state != PackagesXml.ST_GRANTED)
+            "page" -> if (page != null) openSystemPage(perm, page)
+        }
     }
 
     /** 二次确认：把「改的是系统的内部文件」和「要重启」说在前面 */
