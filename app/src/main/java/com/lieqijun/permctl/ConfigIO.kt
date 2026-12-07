@@ -85,7 +85,20 @@ object ConfigIO {
     fun read(ctx: Context, uri: Uri): String {
         val input = ctx.contentResolver.openInputStream(uri)
             ?: throw IllegalStateException("拿不到读取通道")
-        return input.use { it.readBytes().toString(Charsets.UTF_8) }
+        // 只读前 512 KB：文件选择器是「所有文件」，选错了可能是个几百 MB 的视频，
+        // 一次性 readBytes() 直接把进程撑爆。配置文件再大也就几十 KB。
+        val limit = 512 * 1024
+        return input.use { stream ->
+            val buf = ByteArray(limit + 1)
+            var n = 0
+            while (n < buf.size) {
+                val r = stream.read(buf, n, buf.size - n)
+                if (r <= 0) break
+                n += r
+            }
+            if (n > limit) throw IllegalArgumentException("文件太大，不像配置文件")
+            String(buf, 0, n, Charsets.UTF_8)
+        }
     }
 
     /**
@@ -121,7 +134,10 @@ object ConfigIO {
         } catch (e: IllegalArgumentException) {
             throw e
         } catch (e: Throwable) {
-            throw IllegalArgumentException("不是合法的 json：${e.message ?: "解析失败"}")
+            // 不把 org.json 的原文抛给用户：那是「Value this of type java.lang.String
+            // cannot be converted to JSONObject」这种，除了显得吓人没有任何信息量。
+            // 真正能帮上忙的判断（是不是本应用导出的、格式版本对不对）都在上面。
+            throw IllegalArgumentException("不是合法的 json，可能选错了文件")
         }
         val rulesJson = rulesArr ?: JSONArray()
 

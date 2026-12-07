@@ -977,8 +977,9 @@ class MainActivity : Activity() {
         wl.addAll(l.whitelist)
         Store.saveWhitelist(this, wl)
         renderNewPerms()
-        // 按应用页每行会标「白名单」，那边也得跟着重画
-        renderApps()
+        // 这里刻意不调 renderApps()：它会把标题改成「权限台 · N 个应用」，
+        // 而此刻人在「新装应用权限」页上，标题就会莫名其妙带个应用数（老问题）。
+        // 按应用页每次切过去都会自己 renderApps()，白名单标记不会漏。
         toast("已导入：${l.rules.size} 条规则、${l.whitelist.size} 个白名单应用")
     }
 
