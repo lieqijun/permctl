@@ -119,6 +119,11 @@ object PermActions {
      * @param absent  查不到状态时用的文案（安装时权限被撤掉后整条会消失）
      * @param coarse  只对「精确位置」这一行有意义：大致位置那条权限的状态
      * @param coarseMode 大致位置那条 op 的模式
+     * @param opIsLever 这条权限的真开关是 AppOp 而不是 `pm` 授予态。非 dangerous
+     *                  权限 + 映射了 op 的那一类（安装未知应用、悬浮窗、修改系统设置、
+     *                  使用统计…）：它们的 `granted` 永远是 false、`USER_SET` 也恒在，
+     *                  真值全在 op 里。这类不能走下面「!granted 就判拒绝」那段 ——
+     *                  否则 op 明明设成了 allow，界面还写「拒绝」，看着像没设上。
      */
     fun effective(
         mode: String,
@@ -126,7 +131,8 @@ object PermActions {
         hasPerm: Boolean = true,
         absent: String = T_UNSET,
         coarse: PermState? = null,
-        coarseMode: String = ""
+        coarseMode: String = "",
+        opIsLever: Boolean = false
     ): Eff {
         val ow = Catalog.normalizeOpMode(mode)
 
@@ -143,6 +149,15 @@ object PermActions {
 
         if (ow == "ignore") return Eff(T_IGNORE, Lv.OFF)
         if (ow == "deny") return Eff(T_DENY, Lv.OFF)
+
+        // 真开关是 op 的权限：op 已经明确放行（allow / 仅前台）就按 op 显示，
+        // 不再看 pm 的 granted —— 这类权限 granted 恒 false，看了就永远是「拒绝」。
+        // 只有 op 明确给了值才接管；op 空 / default 时仍走下面的权限判定，
+        // 免得把「压根没设过」误显示成「允许」。
+        if (opIsLever) {
+            if (ow == "allow") return Eff(T_ALLOW, Lv.ALLOW)
+            if (ow == "foreground") return Eff(T_FOREGROUND, Lv.FOREGROUND)
+        }
 
         if (hasPerm) {
             if (state == null) return Eff(absent, Lv.NONE)

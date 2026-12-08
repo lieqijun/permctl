@@ -313,7 +313,10 @@ class PermDetailActivity : Activity() {
             r.state,
             hasPerm = !opOnlyMode,
             coarse = r.coarse,
-            coarseMode = r.coarseMode
+            coarseMode = r.coarseMode,
+            // 非运行时权限 + 有对应 op：真开关是 op，pm granted 恒 false，
+            // 不能按「没授予」判成拒绝（安装未知应用、悬浮窗这一类）
+            opIsLever = !opOnlyMode && !canPerm && op.isNotEmpty()
         )
 
     private fun render(list: List<Row>) {

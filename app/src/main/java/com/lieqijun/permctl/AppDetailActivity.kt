@@ -271,7 +271,10 @@ class AppDetailActivity : Activity() {
                 hasPerm = true,
                 absent = if (!can) "未授予" else PermActions.T_UNSET,
                 coarse = if (isFine) curPerms[PermActions.PERM_COARSE] else null,
-                coarseMode = if (isFine) curOps[PermActions.OP_COARSE] ?: "" else ""
+                coarseMode = if (isFine) curOps[PermActions.OP_COARSE] ?: "" else "",
+                // 非运行时权限 + 有对应 op：真开关是 op（安装未知应用、悬浮窗…）。
+                // 这类 granted 恒 false，不能按它判成「拒绝」，否则 op 设了 allow 也看不出来。
+                opIsLever = !can && op != null
             )
             addRow(
                 container = b.llPerms,
